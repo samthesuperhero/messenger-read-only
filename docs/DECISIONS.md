@@ -1,0 +1,78 @@
+# Project decisions
+
+## D001 — Product scope
+
+Confirmed by operator brief on 12.12.2026. Build `messenger-read-only` with modules in one long-running backend incorporating HTTP and Telethon. Start empty. Support account registration, per-account chat and channel subscriptions, and verbose state inspection through a CLI with a Bash wrapper. Deliver live creations, edits and observed deletions plus historical backfill to consumer HTTP endpoints. Keep consumer terminology provider-neutral and preserve native payload structure where practical. Provide a detailed Markdown contract. Use Moscow local time, Russian dates and a 24-hour clock. This records the requested scope. Verification awaits implementation.
+
+## D002 — Deployment and acceptance
+
+Pending operator selection on 12.12.2026. The kit requires a named deployment release and explicit development SELinux mode. Codex proposes the empty-state startup and CLI report as the first observable check before credentialed delivery testing. The operator will select the release, mode and acceptance scenario before capability selection.
+### D002 update — 12.12.2026
+
+Operator selected Fedora Linux 43, confirmed SELinux is always disabled during development, and approved the first acceptance check: start the complete backend without accounts or subscriptions, verify HTTP readiness and observe both zero counts through the Bash CLI. The target conflicts with the kit's Fedora Server 44 minimum and current-stable rule. Fedora lists Server 45 for download. Release reconciliation and architecture await the operator. The other two decisions are settled.
+### D002 resolution — 12.12.2026
+
+The operator explicitly retained the existing Fedora Linux 43 x86_64 target and approved the deployment target exception after considering Fedora Server 45. This overrides the Fedora release requirement for this product only. The copied registry and validator retain their Fedora Server 44 floor, so selection validation is expected to reject this target. Actual runtime compatibility requires separate host verification. The previously accepted SELinux setting and empty-state acceptance check stand.
+
+## D003 — Dedicated host tests
+
+Pending operator selection on 12.12.2026. The proposed package would exercise service-user access and installed runtime behavior on each install and update. The lighter option retains mandatory lifecycle, readiness and first-operation checks. The operator selects the option before implementation.
+### D003 resolution — 12.12.2026
+
+The operator selected the dedicated host test package. Every install and update, including unchanged reruns, must execute the installed release's checks and apply the kit's per-warning CLI decision policy. Host verification is pending implementation.
+
+## D004 — HTTP delivery and backfill initiation
+
+The brief selects inbound HTTP and outbound delivery to consumer-owned live and backfill endpoints. Consumer-initiated versus local operator-initiated backfill determines who can reach the listener and how requests must be authorized. The operator owns this choice and selection of the optional WebSocket interface.
+
+On 12.12.2026 the operator selected both entry points. An authenticated consumer can request a depth in days for its own subscriptions, and a local operator can request backfill through the CLI. Both deliver historical posts to the configured consumer backfill endpoint. The WebSocket selection remains open.
+
+On 12.12.2026 the operator explicitly disabled WebSockets. Live changes use outbound HTTP to consumer endpoints. This completes D004.
+
+## D005 — Durable application state
+
+Pending operator decision on 12.12.2026. PostgreSQL would store subscription and routing records, pending deliveries and backfill checkpoints transactionally. The operator would own the cluster and backups, with product-owned schema migrations. A single-host file-backed design would require an explicit crash recovery and backup design. The operator selects whether to enable PostgreSQL and, if selected, the server major (17 or later).
+
+### D005 resolution — 12.12.2026
+
+The operator disabled PostgreSQL and explicitly permitted SQLite as a project-specific stack extension. Use Python's standard-library `sqlite3` for local application state, including subscriptions, delivery attempts and backfill checkpoints. The planned schema and recovery tests must cover interrupted migrations, restarts during delivery and resumption of backfill. Record the host SQLite runtime in the deployment manifest when verified. This decision authorizes the storage design. Implementation and host verification are pending.
+
+## D006 — Broker selection
+
+On 12.12.2026 the operator explicitly disabled RabbitMQ. The planned backend delivers to consumer HTTP endpoints and tracks pending deliveries in SQLite under D004 and D005.
+
+## D007 — External integrations
+
+Telethon user accounts are required by the operator brief. Optional external model inference and token-based bot access await explicit selection.
+
+On 12.12.2026 the operator disabled both optional integrations. Telethon user accounts remain selected for read-only monitoring.
+
+## D008 — Diagnostic captures
+
+On 12.12.2026 the operator disabled protected diagnostic captures. The planned CLI status report and sanitized journald logging cover routine monitoring. No capture storage or capture-management interface is selected.
+
+## D009 — Deployment profile identifiers and interfaces
+
+Pending explicit confirmation of the proposed service identifier `messenger-read-only` and browser frontend toggle. The project name is confirmed. The proposed CLI/API-only scope follows the operator's modules-only brief. The copied kit fingerprint is `sha256:d2135dea0be967e8c8b0930b3f98ed1aed466e6a13e0593a7cab4393a671bfd8`.
+
+On 12.12.2026 the operator confirmed the service identifier and disabled the browser frontend. D009 is resolved.
+
+## D010 — Consumer ingress
+
+Pending operator selection. The service requires authenticated consumer backfill requests. Using an existing operator-managed TLS proxy with a loopback backend or terminating TLS in the backend changes the binding, certificate ownership, access tests, deployment inventory and removal procedure. The operator selects the ingress arrangement before those documents are finalized.
+
+On 12.12.2026 the operator selected local consumers only for the current release. Bind the inbound API to 127.0.0.1 and retain per-consumer authorization. Any future external ingress requires a separate selection. This choice concerns inbound requests. Consumer callback destinations retain their operator-configured routing.
+
+## D011 — On-demand attachment bytes and expiry
+
+On 12.12.2026 the operator selected metadata with an authenticated download endpoint, lazy upstream reads and erasure after configurable idle days. Interpret two months as 60 elapsed days by default. Cache hits refresh the idle clock. A startup and hourly sweep removes expired bytes while protecting active readers. Both live and historical deliveries use stable attachment references. Behavior is specified and awaits runtime verification.
+
+## D012 — Proposed Python dependency closure
+
+Pending operator approval on 12.12.2026. The Linux CPython 3.14 proposal in STACK.md lists 23 artifacts, versions, purposes, published licenses and SHA-256 values for the selected runtime, packaging and test stack. Telethon 1.46.0 requires pyaes, which only publishes a source archive. Propose an isolated build and review of the wheel before deployment. The release host's RPM inventory remains separately verifiable. No dependency was installed or added to a lock.
+
+On 12.12.2026 the operator approved the exact D012 Python closure, CPython 3.14 and isolated pyaes wheel build. Host package verification remains pending.
+
+## D013 — Release 0.1.0 implementation choices
+
+On 12.12.2026 Codex used port 8765 on IPv4 loopback, opaque local account labels, signed decimal source IDs, distinct per-consumer API and callback secrets, and a private per-account session file. The source owner keeps one active client per session. Existing-session maintenance takes an exclusive service lock. Attachment references include account, source, post and native media version. Cache eviction uses elapsed days with a default of 60. Operator approval D012 covers the 23 Python artifacts and isolated pyaes build. Verified with local fixtures and real loopback HTTP. A disposable Fedora host and an operator-authorized test account are needed to finish deployment and upstream acceptance.

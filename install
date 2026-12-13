@@ -1,0 +1,6 @@
+#!/usr/bin/bash
+# install the reviewed release from the physical checkout root as root or sudo.
+# Accept --dry-run and --verbose. Lifecycle failures leave recovery evidence on disk.
+set -eu
+test "$EUID" -eq 0 && test "$(pwd -P)" = "$(cd -- "$(dirname -- "$0")" && pwd -P)" || { echo "Run as root from the checkout root" >&2; exit 1; }
+exec /usr/bin/python3.14 -I ./scripts/lifecycle.py install "$@"

@@ -1,0 +1,28 @@
+# One non-login identity owns all runtime tasks and its private SQLite databases.
+[Unit]
+Description=Read-only messaging aggregator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=messenger-read-only
+Group=messenger-read-only
+WorkingDirectory=/opt/messenger-read-only/current
+ExecStartPre=/opt/messenger-read-only/current/venv/bin/messenger-read-only config-check
+ExecStart=/opt/messenger-read-only/current/venv/bin/messenger-read-only serve
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=5
+TimeoutStopSec=30
+RuntimeDirectory=messenger-read-only
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/messenger-read-only /var/cache/messenger-read-only /run/messenger-read-only
+
+[Install]
+WantedBy=multi-user.target

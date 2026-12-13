@@ -1,1 +1,58 @@
 # messenger-read-only
+
+A single Python service monitors messages through multiple authorized user accounts and delivers creations, edits and observed deletions to subscribed consumers over HTTP. It starts with zero accounts, sources and consumers. Historical scans can be started through the local consumer API or the operator CLI. Attachments download on first access. The default cache retention is 60 idle days.
+
+Consumer developers can start with the [HTTP contract](docs/HTTP.md) and [machine-readable definitions](contract/topology.json). Operators can inspect the [deployment inventory](docs/OPERATIONS.md), [account setup](docs/TELEGRAM-USER.md) and [manual removal procedure](docs/UNINSTALL.md).
+
+## First operation
+
+The deployment target is Fedora Linux 43 x86_64 with CPython 3.14 and disabled SELinux, as accepted in the [decision record](docs/DECISIONS.md). The repository includes hash-locked wheels for offline application installation. The install and update scripts operate on a reviewed, clean product checkout. Commit the project files and preserve the executable modes when preparing that checkout. These commands are for a disposable host first. The Windows development environment has verified the application operation and simulated integrations. A full Fedora lifecycle run is still pending.
+
+Run from the product checkout root on the deployment host:
+
+```bash
+sudo ./install --dry-run --verbose
+sudo ./install
+sudo -u messenger-read-only /opt/messenger-read-only/current/bin/messenger-read-only status
+```
+
+The initial status has `account_count` and `subscription_count` equal to zero. The backend binds to 127.0.0.1 on port 8765 by default. A local read of `GET /ready` returns HTTP 200 and `{"status":"ready"}`. No application credentials are needed for this operation.
+
+## Register an account and route a source
+
+The following examples use literal local account and consumer labels `primary` and `reader`. The variable `source_id` is the signed decimal ID of a conversation accessible to primary. Obtain it from the dialog listing. The example callback ports and paths represent endpoints served by reader. Configure them to match the consumer deployment.
+
+1. Set the application ID and provision the protected application hash as described in [account setup](docs/TELEGRAM-USER.md).
+2. Run the Bash CLI as the runtime user. Register the account interactively. For dialog discovery or reauthorization of an existing session, stop the service briefly so the CLI can own that session.
+
+```bash
+cli=/opt/messenger-read-only/current/bin/messenger-read-only
+sudo -u messenger-read-only "$cli" account-add primary
+sudo systemctl stop messenger-read-only.service
+sudo -u messenger-read-only "$cli" account-dialogs primary
+sudo systemctl start messenger-read-only.service
+read -rp 'Signed source ID from account-dialogs: ' source_id
+sudo -u messenger-read-only "$cli" source-add primary "$source_id" "Monitored source"
+```
+
+3. Provision separate API and callback credential files for the consumer. The [operations guide](docs/OPERATIONS.md) gives commands and permissions. Register the destination and grant it this account/source pair.
+
+```bash
+sudo -u messenger-read-only "$cli" consumer-set reader --live http://127.0.0.1:9090/live --history http://127.0.0.1:9090/backfill --api-token-file /etc/messenger-read-only/secrets/reader/api.secret --callback-token-file /etc/messenger-read-only/secrets/reader/callback.secret
+sudo -u messenger-read-only "$cli" subscribe reader primary "$source_id"
+sudo -u messenger-read-only "$cli" backfill reader primary "$source_id" 7 --key initial-week
+sudo -u messenger-read-only "$cli" status
+```
+
+Each additional account has its own registration and sources. The status report includes accounts, source labels, per-consumer routes, job acknowledgments, pending deliveries and classified delivery errors. Deletion delivery requires an observed update attributable to a monitored source. Backfill reads the history still available upstream.
+
+## Update and verify
+
+Run `sudo ./update` from the checkout root with a configured Git upstream. Install and update run preflight and smoke checks. To repeat the host checks from the checkout, run:
+
+```bash
+cd scripts
+sudo ./host-check
+```
+
+The [development guide](docs/DEVELOPMENT.md) includes the local test commands and verification limits. The kit validator rejects Fedora 43 under its built-in Fedora 44 floor. The [profile](docs/PROFILE.md) records the operator-approved exception.

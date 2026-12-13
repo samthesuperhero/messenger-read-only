@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Invoke the installed CLI with arguments preserved. Run as the dedicated service user.
+# Set MESSENGER_READ_ONLY_PYTHON to a development venv interpreter for local testing.
+set -eu
+exec "${MESSENGER_READ_ONLY_PYTHON:-/opt/messenger-read-only/current/venv/bin/python}" -m messenger_read_only.cli "$@"

@@ -1,0 +1,8 @@
+*.py text eol=lf
+*.sql text eol=lf
+*.sh text eol=lf
+*.whl binary
+/messenger-read-only text eol=lf
+/install text eol=lf
+/update text eol=lf
+/scripts/host-check text eol=lf

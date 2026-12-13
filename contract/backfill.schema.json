@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Messaging aggregator backfill request",
+  "type": "object",
+  "required": [
+    "account_id",
+    "source_id",
+    "depth_days"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "account_id": {
+      "type": "string"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "depth_days": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3652058
+    }
+  }
+}

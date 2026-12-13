@@ -1,0 +1,6 @@
+#!/usr/bin/bash
+# Re-run protected host preflight and smoke checks from the checkout scripts directory.
+# Arguments: --dry-run or --verbose. Exit nonzero on a failed or declined check.
+set -eu
+test "$EUID" -eq 0 && test "$(pwd -P)" = "$(cd -- "$(dirname -- "$0")" && pwd -P)" || { echo "Run as root from the checkout scripts directory" >&2; exit 1; }
+exec /usr/bin/python3.14 -I ./lifecycle.py host-check "$@"

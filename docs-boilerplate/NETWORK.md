@@ -1,0 +1,15 @@
+# HTTP clients, API and WebSockets
+
+Apply only selected interfaces. Use aiohttp with one session per trust boundary and explicit connect/read/total timeouts. Reuse connections and close sessions at shutdown. Isolate cookies and authorization by destination. Use bounded backoff on transient failures, honor retry hints and give non-idempotent operations a deduplication strategy before retrying. Classify credential failures separately and surface a corrective action.
+
+For an inbound API write product `docs/HTTP.md` with each method/path, caller, authorization scope, input limits, success shape, stable error code, status and retry behavior. Parameterize database inputs. Allowlist resource IDs before dispatch. Enforce authorization on every resource, including metadata, export and socket subscriptions. Keep public errors sanitized and correlate them to structured logs. Give expensive operations deadlines, pagination/streaming or an asynchronous request ID. Version breaking contracts and test old consumers against additive fields.
+
+Document liveness/readiness/version semantics; a healthy event-driven worker may have no recent data. Bind an nginx-proxied listener to loopback or an appropriately protected socket. Trust forwarded identity and scheme only from the configured proxy. For standalone APIs record the selected binding, caller identity and transport protection before exposure.
+
+For WebSockets document handshake, origin and authentication, message envelope/type/version, payload limits, heartbeat interval, disconnect detection and snapshot/resume behavior. Bound queues per client and define how slow clients recover. Recheck entitlements and terminate revoked sessions. Use capped reconnect backoff; resync after missed messages. Close sockets before stopping the HTTP runner and fit the drain within systemd's timeout. Test unauthorized upgrades, cross-resource access, reconnect, overload and shutdown with an active socket.
+
+## Reusable wire conventions
+
+Use a cheap `GET /health` response for monitoring and `GET /version` for the service name, semantic version and deployed revision. Expose only metadata suitable for the selected trust boundary. Map failures to a stable UTF-8 JSON envelope, for example `{"error":{"code":"dependency_unavailable","message":"Temporarily unavailable"}}`. Keep optional structured details safe for the caller. Document accepted pagination, time ranges, sorting and UTC interpretation. When serving generated downloads, scope access exactly as for the underlying records; cap selection size, stream large results and use explicit filenames/content types.
+
+For contracts shared with independently released consumers, keep schemas, version, fixtures and topology in one definition-only package. Consumers record the approved exact contract revision and vendor target. Check compatibility before replacing deployed artifacts, record the version installed and detect drift. For a pre-1.0 wire contract, ship compatible additions on the patch axis and reserve the next minor for breaking changes. Test older readers with new optional fields and newer readers with absent fields.

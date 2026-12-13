@@ -1,0 +1,210 @@
+# Schema and design-time choices only. Suggestions require a human answer.
+schema = 2
+# Required even for minimal products: the complete copied kit supports later feature changes.
+kit_files = [
+    ".gitattributes", "README.md", "SELECTION.md", "ACCEPTANCE.md", "BACKEND.md", "DATABASE.md",
+    "DEPLOYMENT.md", "DEVELOPMENT.md", "FRONTEND.md", "HOST-TESTS.md", "INTEGRATIONS.md",
+    "LIFECYCLE.md", "NETWORK.md", "RABBITMQ.md", "STACK.md", "UNINSTALL.md",
+    "validate.py", "tests/test_validate.py",
+]
+# The two template paths below are checked separately.
+agents_template = "templates/AGENTS.md"
+profile_template = "templates/PROFILE.md"
+profile_output = "docs/PROFILE.md"
+core_documents = ["README.md", "AGENTS.md", "docs/ARCHITECTURE.md", "docs/DECISIONS.md", "docs/OPERATIONS.md", "docs/STACK.md", "docs/DEVLOG.md", "docs/DEVELOPMENT.md", "docs/UNINSTALL.md"]
+
+[topology]
+backend_deployables = 1
+backend_virtualenvs = 1 # Active release only. Previous and staged releases retain isolated environments.
+service_manager = "systemd"
+host_family = "RHEL"
+http_owner = "backend"
+sessions_owner = "backend"
+migration_owner = "backend"
+asset_publisher = "backend"
+browser_stack = "plain_html_css_javascript"
+
+[fields.telegram_delivery]
+type = "enum"
+when = "telegram_bot"
+choices = ["polling", "webhook"]
+
+[fields.project_name]
+type = "text"
+
+[fields.service_id]
+type = "slug"
+
+[fields.deliverable]
+type = "text"
+
+[fields.first_operation]
+type = "text"
+
+[fields.process_layout]
+type = "text"
+
+[fields.selinux_mode]
+type = "enum"
+choices = ["active", "disabled"]
+
+[fields.target_releases]
+type = "text_list"
+minimum_major = { RHEL = 10, "CentOS Stream" = 10, "Fedora Server" = 44 }
+
+[fields.master_fingerprint]
+type = "fingerprint"
+
+[fields.asset_mode]
+type = "enum"
+when = "frontend"
+choices = ["public","dist"]
+
+[fields.auth_mode]
+type = "enum"
+when = "frontend"
+choices = ["public","session"]
+
+[fields.broker_modes]
+type = "service_modes"
+when = "rabbitmq"
+choices = ["command_event","bounded_rpc"]
+
+[features.http_listener]
+requires = []
+
+[features.http_client]
+requires = []
+
+[features.websocket]
+requires = ["http_listener"]
+
+[features.postgres]
+requires = []
+
+[features.frontend]
+requires = []
+
+[features.rabbitmq]
+requires = []
+
+[features.inference]
+requires = ["http_client"]
+
+[features.telegram_bot]
+requires = ["http_client"]
+
+[features.telegram_user]
+requires = []
+
+[features.deep_diagnostics]
+requires = []
+
+[constraints]
+# A session requires the backend listener even for an otherwise static frontend.
+session = ["http_listener"]
+webhook = ["http_listener"]
+
+[guards.webhook]
+source = "telegram_delivery"
+equals = "webhook"
+
+[guards.polling]
+source = "telegram_delivery"
+equals = "polling"
+
+[guards.listener]
+source = "http_listener"
+
+[guards.client]
+source = "http_client"
+
+[guards.sockets]
+source = "websocket"
+
+[guards.storage]
+source = "postgres"
+
+[guards.browser]
+source = "frontend"
+
+[guards.public_assets]
+source = "asset_mode"
+equals = "public"
+
+[guards.built_assets]
+source = "asset_mode"
+equals = "dist"
+
+[guards.public_ui]
+source = "auth_mode"
+equals = "public"
+
+[guards.session]
+source = "auth_mode"
+equals = "session"
+
+[guards.broker]
+source = "rabbitmq"
+
+[guards.commands]
+source = "broker_modes"
+equals = "command_event"
+
+[guards.rpc]
+source = "broker_modes"
+equals = "bounded_rpc"
+
+[guards.ai]
+source = "inference"
+
+[guards.bot]
+source = "telegram_bot"
+
+[guards.identity]
+source = "telegram_user"
+
+[guards.diagnostics]
+source = "deep_diagnostics"
+
+[documents.http]
+guard = "listener"
+path = "docs/HTTP.md"
+
+[documents.postgres]
+guard = "storage"
+path = "docs/DATABASE.md"
+
+[documents.frontend]
+guard = "browser"
+path = "docs/FRONTEND.md"
+
+[documents.broker]
+guard = "broker"
+path = "docs/RABBITMQ.md"
+
+[documents.ai]
+guard = "ai"
+path = "docs/INFERENCE.md"
+
+[documents.bot]
+guard = "bot"
+path = "docs/TELEGRAM-BOT.md"
+
+[documents.identity]
+guard = "identity"
+path = "docs/TELEGRAM-USER.md"
+
+[documents.diag]
+guard = "diagnostics"
+path = "docs/DIAGNOSTICS.md"
+
+[features.host_tests]
+requires = []
+
+[guards.host_checks]
+source = "host_tests"
+
+[documents.host_tests]
+guard = "host_checks"
+path = "docs/HOST-TESTS.md"

@@ -1,0 +1,36 @@
+{
+  "version": "0.1.0",
+  "protocol": "messaging-aggregator",
+  "endpoints": {
+    "live": {
+      "owner": "consumer",
+      "method": "POST",
+      "path": "operator-configured",
+      "body": "event"
+    },
+    "history": {
+      "owner": "consumer",
+      "method": "POST",
+      "path": "operator-configured",
+      "body": "event"
+    },
+    "submit": {
+      "owner": "aggregator",
+      "method": "POST",
+      "path": "/v1/backfills",
+      "body": "backfill_request"
+    },
+    "status": {
+      "owner": "aggregator",
+      "method": "GET",
+      "example_path": "/v1/backfills/j1",
+      "body": null
+    },
+    "download": {
+      "owner": "aggregator",
+      "method": "GET",
+      "example_path": "/v1/attachments/f1",
+      "body": null
+    }
+  }
+}

@@ -1,0 +1,22 @@
+[values]
+project_name = "messenger-read-only"
+service_id = "messenger-read-only"
+deliverable = "Read-only multi-account messaging aggregator with a Bash-wrapped CLI, live HTTP delivery and resumable backfill."
+first_operation = "Start with zero accounts and zero subscriptions, verify HTTP readiness, and confirm both zero counts through the Bash CLI."
+process_layout = "One asyncio backend process in one systemd unit, with HTTP and monitoring modules."
+target_releases = ["Fedora Linux 43"]
+selinux_mode = "disabled"
+master_fingerprint = "sha256:d2135dea0be967e8c8b0930b3f98ed1aed466e6a13e0593a7cab4393a671bfd8"
+
+[features]
+http_listener = true
+http_client = true
+websocket = false
+postgres = false
+frontend = false
+rabbitmq = false
+inference = false
+telegram_bot = false
+telegram_user = true
+deep_diagnostics = false
+host_tests = true

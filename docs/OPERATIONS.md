@@ -1,0 +1,57 @@
+# Deployment inventory
+
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. Installation has not been exercised. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration.
+
+The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
+
+| Resource | Owner and mode | Lifecycle |
+| --- | --- | --- |
+| Checkout install, update and scripts/host-check | Checkout owner, 0755 | Run install/update as root from the verified checkout root. Run the host helper from its scripts directory. Preserve operator edits. |
+| Checkout deploy, scripts, migrations/config, config.example.ini and requirements-{runtime,build,test}.lock | Checkout owner, directories 0755 and data 0644 | Ship reviewed templates, migrations and approved exact dependency artifacts per release. |
+| messenger-read-only account and primary group | Dedicated system identity with login disabled | Create once, record UID/GID and verify ownership on reruns. |
+| /opt/messenger-read-only/releases and /opt/messenger-read-only/current | root:root, directories 0755, release data 0644, executables 0755 | Stage immutable release per revision, including venv and host-tests, then switch current atomically. Retain the previous release for recovery. |
+| /etc/messenger-read-only/config.ini | root:messenger-read-only, parent 0750, file 0640 | Validate candidate configuration before activation. Store nonsecret settings and secret references. |
+| /etc/messenger-read-only/secrets | root:messenger-read-only, directories 0750, files 0640 | Protect telegram-api-hash.secret and per-consumer API and callback credentials. Use separate per-consumer directories and credentials for each direction. Preserve bytes on update. |
+| /var/lib/messenger-read-only/state.sqlite3 | Service account, parent 0750, database and SQLite sidecars 0600 | Durable application state. Back up consistently with SQLite backup facilities. Verify migration ledger and recovery before activating consumers of the schema. |
+| /var/lib/messenger-read-only/sessions | Service account, directories 0700, files 0600 | Each account owns a separate subdirectory with telegram-user.session and associated SQLite sidecars. Exclude from ordinary backups. |
+| /var/cache/messenger-read-only/attachments | Service account, private directories 0700, files 0600 | Create at provisioning, lazily populate on authorized GET. The startup and hourly sweep erases expired bytes. Keep disposable cache out of durable backups. |
+| /run/messenger-read-only | Service account, 0750 | systemd RuntimeDirectory for ephemeral runtime state. |
+| /var/lib/messenger-read-only-lifecycle | root:root, directories 0700, files 0600 | Maintain manifest.json and state.json. Record config migrations, retained sibling backups, per-run backups, staging and host-test reports. Preserve evidence for pending recovery. |
+| /run/lock/messenger-read-only-lifecycle.lock | root:root, 0600 | Serialize install, update and mutating helpers. |
+| /etc/systemd/system/messenger-read-only.service | root:root, 0644 | Run the current release as the dedicated service identity. Validate readiness after activation. |
+| journald | Host-managed | Write sanitized service status. Keep raw content, session credentials and access tokens out of logs. |
+
+## Configuration and recovery
+
+Set the positive integer `cache_idle_days` under `[media]` in config.ini. The default is 60. Count elapsed days from successful fetch or authorized download access. The next sweep applies the active value. A shorter retention period can make existing files eligible immediately. An expired file can be fetched again through an intact attachment reference. A restart must reconcile interrupted writes and remove abandoned partials before reporting cache consistency.
+
+Keep live consumer metadata delivery independent of downloads. Inspect account state and source availability when an authorized attachment fetch fails. A missing local cache file is recoverable through a new source read. Revoked upstream credentials require operator reauthorization.
+
+## Provision a local consumer
+
+These root-shell examples create fresh credentials for the literal consumer reader. Distribute its API credential and independent callback credential using the consumer's existing secret-provisioning process. The aggregator reads the API credential on consumer-set and persists its digest. It reads the callback credential when delivering. Noclobber prevents accidental replacement.
+
+```bash
+install -d -o root -g messenger-read-only -m 0750 /etc/messenger-read-only/secrets/reader
+umask 077
+(set -o noclobber; /usr/bin/python3.14 -c 'import secrets; print(secrets.token_urlsafe(32))' > /etc/messenger-read-only/secrets/reader/api.secret)
+(set -o noclobber; /usr/bin/python3.14 -c 'import secrets; print(secrets.token_urlsafe(32))' > /etc/messenger-read-only/secrets/reader/callback.secret)
+chown root:messenger-read-only /etc/messenger-read-only/secrets/reader/{api,callback}.secret
+chmod 0640 /etc/messenger-read-only/secrets/reader/{api,callback}.secret
+```
+
+Use consumer-set again after rotating either credential or changing callback destinations. Register each additional consumer with its own files and route grants. The CLI source-add and subscribe commands take effect without restarting the service.
+
+## Effective configuration and inventory additions
+
+Built-in values are overridden by config.ini and then process environment variables, for example MESSENGER_READ_ONLY_MEDIA__CACHE_IDLE_DAYS. The systemd unit uses config.ini. Restart after INI changes. server.port accepts 1 through 65535. storage.state and storage.cache must be absolute paths writable under the unit sandbox. account.api_id defaults to an unconfigured zero; first account registration requires a positive application ID. account.api_hash_file points to a private single-line credential. media.cache_idle_days accepts positive integers.
+
+The checkout wheelhouse carries approved wheels and the release artifact. requirements-product.lock pins the application wheel. The installed release includes bin/messenger-read-only, requirements-{runtime,build,product}.lock, READY, REVISION, host-tests/check.py and venv. The application state directory also contains registration.lock and service.lock. These locks are stable inodes released by the OS on process exit. SQLite sidecars follow database or session ownership. Config migration 1 preserves local settings and adds missing defaults. On a changed configuration it saves the original bytes in the protected run backup. Temporary config candidates live under /etc/messenger-read-only and staging unit verification runs under the lifecycle run directory.
+
+On failed activation inspect the root-only state.json, manifest.json and per-run report. Correct the failed prerequisite and rerun the same lifecycle command. The prior release is retained under releases. A pending database migration is retried under a writer lock and applied checksums are verified. For backup or restoration, stop the service and close operator CLI sessions, save the consistent durable state including any SQLite sidecars, and handle sessions separately as encrypted privileged credentials. Verify restoration to an isolated directory with the same release before reopening traffic. The cache can be regenerated on demand.
+
+## Host package admission
+
+The Linux lifecycle queries the installed RPM owners of its required tools and the SQLite, Python, trust and timezone packages. It obtains full NEVRAs, repository IDs and licenses from the local DNF package inventory. A verbose dry run prints the inventory before provisioning. On the first actual run, or after a change to that exact set, the operator reviews it and confirms approval. The receipt is /var/lib/messenger-read-only-lifecycle/rpm-inventory.txt, owned by root with mode 0600. Uninstall removes it with the lifecycle directory. Missing prerequisites require the operator to supply approved Fedora packages. The application updater does not upgrade the OS.
+
+Account status includes the last successful connection and last observed live event, formatted in Moscow time. A separate service heartbeat is updated at ten-second intervals and cleared on clean shutdown. Read these alongside the unit state after an unclean exit.

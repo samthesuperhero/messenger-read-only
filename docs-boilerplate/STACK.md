@@ -1,0 +1,38 @@
+# Strict stack and dependency approval
+
+This stack IS STRICT. Capability selection enables only the corresponding rows below. It does not authorize a substitute framework, service, library, build tool or dependency. Before implementation, write product `docs/STACK.md` with the selected versions, exact lockfiles, OS package sources and operator approval references. Versions below are minimums with no upper bounds, not install commands or a claim that every combination has been tested. Resolve exact compatible versions, check upstream support/security status and present the proposed lockfile and package sources for explicit operator approval. After approval, install in a test environment and verify compatibility on each selected release before production deployment. Never resolve floating dependencies on a production host.
+
+| Layer | Required technology and version policy | Scope |
+| --- | --- | --- |
+| Host OS | RHEL >=10; current stable CentOS Stream (10 baseline); current stable Fedora Server (44 baseline). Verify current releases at instantiation and record exact release/architecture. | Always. No Debian/Ubuntu, CentOS Linux EOL releases, containers replacing the host contract, or other deployment OS. New releases require review and verification on the selected hosts. The dedicated host test package remains optional. |
+| Host platform | Bash >=5, Git >=2, systemd >=252, native DNF >=4 and RPM >=4, distro coreutils/util-linux and CA trust packages | Use the selected distribution's supported signed packages and backports; record exact package NEVRAs and repository IDs per target. Never replace system components to force an upstream version. |
+| Backend | CPython >=3.13; standard-library asyncio, configparser, logging, venv and tomllib | One backend deployment, one active release venv, one systemd unit. Select and record one Python minor per product. No automatic minor upgrades. |
+| Packaging | pip >=25; setuptools >=80 and wheel >=0.45 | PEP 517 setuptools build, pyproject.toml, src layout; lock build tools as well as runtime packages. Build from reviewed source in an isolated development/build environment. |
+| HTTP client/server and WebSockets | aiohttp >=3.14.5 | Only selected interfaces; no alternative server framework or HTTP client. |
+| PostgreSQL | PostgreSQL >=17; asyncpg >=0.31 | Operator selects one server major. Versioned plain SQL and a backend-owned migration runner; no ORM/migration framework. Existing cluster is operator-owned. |
+| Messaging | Existing RabbitMQ >=4 using AMQP 0-9-1; aio-pika >=10.2.3 | Only when selected. No product-managed broker installation. |
+| Telegram application identity | Telethon >=1.46 | Only when selected; major upgrades require compatibility review and operator approval. |
+| Bot API / inference | HTTPS provider APIs via the approved aiohttp client | Record the API/model contract version and credential binding for each concurrently configured inference model; no additional SDK by default. |
+| Frontend | HTML Living Standard, CSS, native ECMAScript 2022 or newer modules | Plain browser assets; no frontend framework, Node runtime, bundler or package manager by default. `dist` requires explicit approval for its build dependencies. |
+| Reverse proxy | nginx >=1.26 from a supported approved RPM source | TLS termination, selected API proxying and assets. Pin the tested vendor package per OS; configure TLS 1.2/1.3. Certificate automation is separately approved. |
+| Tests and linting | pytest >=9; pytest-asyncio >=1.5; Ruff >=0.14 | Exact tool versions locked separately from runtime. No line-length limits, width-driven formatting or format gates: disable Ruff E501/W505 and equivalent rules; follow DEVELOPMENT.md. Host tests use installed product code and approved test tooling. |
+| Local password authentication | Python stdlib scrypt, unique random salts, versioned parameters | Only when local passwords are selected; verify host crypto policy support. If unavailable, stop for approval of a vetted alternative. Never invent a hashing algorithm. |
+
+For host tools the distribution release plus exact RPM manifest is the version pin; upstream version numbers alone do not describe vendor security backports. Missing supported packages block provisioning until the operator approves a compatible package source or revised target. OS upgrades, PostgreSQL major upgrades and RabbitMQ upgrades are separate operator operations, never side effects of product update.
+
+## Required operator choice: SELinux development policy
+
+There is NO unconditional SELinux requirement. During the initial interview the human operator MUST explicitly choose `values.selinux_mode`:
+
+- `active`: develop and test for SELinux active on future hosts, including enforcing mode. Implement the necessary scoped contexts, labels, booleans/policy and access tests; preserve host enforcement and never disable it to make installation pass.
+- `disabled`: assume SELinux is always disabled on future hosts. Ignore SELinux in service development: do not add SELinux packages, policy, relabeling commands or SELinux-specific tests. The operator owns that host assumption; lifecycle tooling must not disable SELinux itself. No SELinux compatibility is claimed for this profile.
+
+Do not infer a choice or default either way. Record the answer in selections, profile, architecture and operations docs. Changing it later requires an explicit operator decision and review of deployment code/tests. In `active` mode validate the expected host state before provisioning; in `disabled` mode no SELinux probing or management is required. If an active SELinux host is reported for a disabled profile, treat it as outside the agreed deployment assumptions and ask the operator to revise the choice or prepare the agreed host.
+
+## Dependency admission during development
+
+Before adding ANY new dependency, including a transitive package, optional extra, build backend, test plugin, frontend tool, OS package or external service, present its name, purpose, exact version, source/license, dependency closure, security/maintenance implications, and the standard-library/existing-stack alternative. Obtain explicit operator approval BEFORE adding it to manifests, importing it, installing it, or implementing reliance on it. An approved feature is not approval for an unnamed dependency. A single approval may cover an explicitly listed lockfile and all its transitive packages.
+
+Record approval in `docs/DECISIONS.md`, then update `docs/STACK.md`, manifests and hash-locked runtime/build/test requirements together. Version changes also require approval of the revised lockfile; an allowed range is not permission for unreviewed upgrades. The lifecycle installs only approved artifacts and package manifests, verifies hashes and runs `pip check`; it must not use unbounded `pip install -U`, resolve new extras, or install undeclared packages. Review native wheels and compiler/build requirements for each target before deploying. Do not compile arbitrary new dependencies as root on the host.
+
+Version reference sources (verify again when instantiating): [CentOS Stream 10](https://blog.centos.org/2024/12/introducing-centos-stream-10/), [Fedora Server](https://www.fedoraproject.org/server/download/), [aiohttp](https://docs.aiohttp.org/en/stable/index.html), [asyncpg](https://pypi.org/project/asyncpg/), [aio-pika](https://pypi.org/project/aio-pika/), [Telethon](https://pypi.org/project/Telethon/), [pytest-asyncio](https://pypi.org/project/pytest-asyncio/), [Ruff](https://pypi.org/project/ruff/). These are version references, not evidence of product host validation.

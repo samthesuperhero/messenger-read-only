@@ -1,0 +1,221 @@
+"""Supervise independent user sessions and checkpoint paged history scans."""
+
+import asyncio
+import math
+import sqlite3
+import time
+from datetime import datetime, timezone
+
+from telethon import TelegramClient, events, errors, utils, types
+
+from .config import Settings, secret
+from .events import enqueue
+from .logs import log
+
+
+class Monitor:
+    """Own exactly one client per registered account inside the service process."""
+
+    def __init__(self, cfg: Settings, db: sqlite3.Connection):
+        """Retain validated settings and the event-loop-owned database handle.
+
+        :param cfg: Validated configuration shared by this backend instance.
+        :param db: Open SQLite connection owned by the caller; short transactions finish before network waits.
+        """
+        self.cfg = cfg
+        self.db = db
+        self.clients: dict[str, TelegramClient] = {}
+
+    async def account(self, account: str) -> None:
+        """Connect and observe one provisioned account until shutdown or disconnect.
+
+        :param account: Existing label with a private, previously authorized session.
+        """
+        path = self.cfg.session(account)
+        if not path.is_file() or not self.cfg.api_id:
+            raise ValueError("missing account session or application credentials")
+        client = TelegramClient(str(path), self.cfg.api_id, secret(self.cfg.hash_file), catch_up=True, sequential_updates=True, request_retries=2, connection_retries=2, flood_sleep_threshold=0)
+
+        async def observe(event, kind: str) -> None:
+            """Commit a post only when its account/source pair is actively monitored.
+
+            :param event: Upstream event passed by the registered account client.
+            :param kind: Selected consumer event name for this observation.
+            """
+            source = str(event.chat_id)
+            if self.db.execute("SELECT 1 FROM sources WHERE account=? AND source=?", (account,source)).fetchone():
+                with self.db:
+                    enqueue(self.db, account, source, event.id, kind, event.message)
+
+        async def created(event) -> None:
+            """Persist a new post and its matching consumer deliveries.
+
+            :param event: Upstream event passed by the registered account client.
+            """
+            await observe(event,"post.created")
+
+        async def service_post(update) -> None:
+            """Capture service actions omitted from the ordinary new-message event builder.
+
+            :param update: Native source update which can carry a service message.
+            """
+            message = update.message
+            if isinstance(message, types.MessageService):
+                source = str(utils.get_peer_id(message.peer_id))
+                if self.db.execute("SELECT 1 FROM sources WHERE account=? AND source=?", (account,source)).fetchone():
+                    with self.db:
+                        enqueue(self.db,account,source,message.id,"post.created",message)
+
+        async def edited(event) -> None:
+            """Persist the current representation of an edited post.
+
+            :param event: Upstream event passed by the registered account client.
+            """
+            await observe(event,"post.edited")
+
+        async def deleted(event) -> None:
+            """Resolve ambiguous private deletion IDs only against previously seen nonchannel posts.
+
+            :param event: Upstream event passed by the registered account client.
+            """
+            with self.db:
+                for post in event.deleted_ids:
+                    if event.chat_id is None:
+                        matches = [row[0] for row in self.db.execute("SELECT source FROM posts WHERE account=? AND post=?", (account,post)) if utils.resolve_id(int(row[0]))[1].__name__ != "PeerChannel"]
+                    else:
+                        matches = [row[0] for row in self.db.execute("SELECT source FROM sources WHERE account=? AND source=?", (account,str(event.chat_id)))]
+                    if len(matches) == 1:
+                        enqueue(self.db, account, matches[0], post, "post.deleted")
+
+        client.add_event_handler(created, events.NewMessage())
+        client.add_event_handler(service_post, events.Raw(types=(types.UpdateNewChannelMessage,types.UpdateNewMessage)))
+        client.add_event_handler(edited, events.MessageEdited())
+        client.add_event_handler(deleted, events.MessageDeleted())
+        try:
+            async with asyncio.timeout(45):
+                await client.connect()
+                if not await client.is_user_authorized():
+                    raise PermissionError("reauthorization required")
+                identity = await client.get_me()
+                if self.db.execute("SELECT identity FROM accounts WHERE id=?", (account,)).fetchone()[0] != identity.id:
+                    raise PermissionError("unexpected session identity")
+            self.clients[account] = client
+            self.state(account, "online")
+            await client.disconnected
+        finally:
+            self.clients.pop(account,None)
+            await client.disconnect()
+
+    def state(self, account: str, value: str) -> None:
+        """Commit a sanitized account health description for CLI status reporting.
+
+        :param account: Local account label used to select and report an isolated session.
+        :param value: Sanitized account state visible to the operator.
+        """
+        with self.db:
+            self.db.execute("UPDATE accounts SET state=?,connected_at=CASE WHEN ?='online' THEN ? ELSE connected_at END WHERE id=?", (value,value,time.time(),account))
+        log("account","state",account=account,state=value)
+
+    async def supervise(self, account: str) -> None:
+        """Retry transport failures independently while exposing actionable session states.
+
+        :param account: Local account label used to select and report an isolated session.
+        """
+        while True:
+            delay = 15
+            try:
+                await self.account(account)
+                self.state(account,"disconnected")
+            except (PermissionError, errors.UnauthorizedError):
+                self.state(account,"reauthorization_required")
+                delay = 300
+            except errors.FloodWaitError as exc:
+                delay = max(1,exc.seconds)
+                self.state(account,"rate_limited")
+            except (ValueError, OSError, errors.RPCError, sqlite3.Error):
+                self.state(account,"connection_or_configuration_error")
+            await asyncio.sleep(delay)
+
+    async def run(self) -> None:
+        """Discover CLI registrations on each poll and own all account task lifetimes."""
+        async with asyncio.TaskGroup() as group:
+            workers = {}
+            next_heartbeat = 0.0
+            while True:
+                if time.monotonic() >= next_heartbeat:
+                    with self.db:
+                        self.db.execute("UPDATE runtime SET heartbeat=? WHERE singleton=1",(time.time(),))
+                    next_heartbeat = time.monotonic() + 10
+                for (account,) in self.db.execute("SELECT id FROM accounts"):
+                    if account not in workers:
+                        workers[account] = group.create_task(self.supervise(account))
+                await asyncio.sleep(2)
+
+    async def scan(self, job: sqlite3.Row) -> None:
+        """Read one descending page and commit each snapshot with its restart cursor.
+
+        :param job: Persisted job row containing source, frozen time window and restart cursor.
+        """
+        client = self.clients.get(job["account"])
+        if client is None:
+            return
+        count = 0
+        lower = job["upper"] - 86400 * job["depth"]
+        async with asyncio.timeout(60):
+            async for message in client.iter_messages(int(job["source"]), offset_date=datetime.fromtimestamp(math.ceil(job["upper"]),timezone.utc) if not job["cursor"] else None, offset_id=job["cursor"], limit=64):
+                if message.date.timestamp() < lower:
+                    break
+                with self.db:
+                    if message.date.timestamp() < job["upper"]:
+                        enqueue(self.db,job["account"],job["source"],message.id,"post.snapshot",message,job["id"],job["consumer"])
+                    self.db.execute("UPDATE jobs SET cursor=? WHERE id=?", (message.id,job["id"]))
+                count += 1
+        if count < 64:
+            with self.db:
+                self.db.execute("UPDATE jobs SET scanned=1 WHERE id=?", (job["id"],))
+
+    async def history(self) -> None:
+        """Round-robin unfinished scans and respect account-specific flood waits."""
+        retries = {}
+        clock = asyncio.get_running_loop()
+        while True:
+            for job in self.db.execute("SELECT * FROM jobs WHERE scanned=0 AND failure IS NULL").fetchall():
+                account = job["account"]
+                if retries.get(account,0) > clock.time():
+                    continue
+                try:
+                    await self.scan(job)
+                except errors.FloodWaitError as exc:
+                    retries[account] = clock.time() + max(1,exc.seconds)
+                except (errors.ChannelPrivateError, errors.ChatAdminRequiredError, errors.PeerIdInvalidError):
+                    with self.db:
+                        self.db.execute("UPDATE jobs SET failure='source_unavailable' WHERE id=?", (job["id"],))
+                except (ValueError, OSError, errors.RPCError):
+                    retries[account] = clock.time() + 30
+            await asyncio.sleep(1)
+
+    async def fetch(self, row: sqlite3.Row, file) -> None:
+        """Fetch the exact media revision through its owning session into an open private file.
+
+        :raises FileNotFoundError: The source post or expected media version disappeared.
+        :raises ConnectionError: Account currently unavailable.
+
+        :param row: Attachment record containing the exact source, post and media identity.
+        :param file: Caller-owned binary writer for a temporary unpublished cache entry.
+        """
+        client = self.clients.get(row["account"])
+        if client is None:
+            raise ConnectionError("account unavailable")
+        async with asyncio.timeout(600):
+            msg = await client.get_messages(int(row["source"]), ids=row["post"])
+            medium = (msg.photo or msg.document) if msg else None
+            if not medium or f"{type(medium).__name__}:{medium.id}" != row["native"]:
+                raise FileNotFoundError("attachment unavailable")
+            # A photo may have both still and video renditions. Request the largest still
+            # explicitly so the advertised image size and MIME match the bytes served.
+            thumb = max(medium.sizes,key=lambda item: utils._photo_size_byte_count(item) or 0,default=None) if msg.photo else None
+            if msg.photo and thumb is None:
+                raise FileNotFoundError("attachment unavailable")
+            await client.download_media(msg, file=file, thumb=thumb)
+            if row["size"] is not None and file.tell() != row["size"]:
+                raise ConnectionError("incomplete transfer")

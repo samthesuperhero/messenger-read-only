@@ -1,0 +1,32 @@
+{
+  "version": "0.1",
+  "event_id": "e1",
+  "kind": "post.created",
+  "account_id": "reader",
+  "source_id": "-1000000000001",
+  "post_id": "101",
+  "observed_at": "12.12.2026 14:34:00",
+  "job_id": null,
+  "payload": {
+    "_": "Message",
+    "id": 101,
+    "message": "Example photo",
+    "date": "12.12.2026 14:33:58",
+    "media": {
+      "_": "MessageMediaPhoto",
+      "photo": {
+        "_": "Photo",
+        "id": 10101
+      }
+    }
+  },
+  "attachments": [
+    {
+      "id": "f1",
+      "download_path": "/v1/attachments/f1",
+      "filename": null,
+      "media_type": "image/jpeg",
+      "size_bytes": 16405
+    }
+  ]
+}

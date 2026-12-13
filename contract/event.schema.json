@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Messaging aggregator event 0.1",
+  "type": "object",
+  "required": [
+    "version",
+    "event_id",
+    "kind",
+    "account_id",
+    "source_id",
+    "post_id",
+    "observed_at",
+    "job_id",
+    "payload",
+    "attachments"
+  ],
+  "properties": {
+    "version": {
+      "const": "0.1"
+    },
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "enum": [
+        "post.created",
+        "post.edited",
+        "post.deleted",
+        "post.snapshot"
+      ]
+    },
+    "account_id": {
+      "type": "string"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "post_id": {
+      "type": "string"
+    },
+    "observed_at": {
+      "type": "string",
+      "pattern": "^\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2}$"
+    },
+    "job_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "payload": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "download_path",
+          "filename",
+          "media_type",
+          "size_bytes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "download_path": {
+            "type": "string",
+            "pattern": "^/v1/attachments/"
+          },
+          "filename": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "media_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "post.snapshot"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "job_id": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "job_id": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "post.deleted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "null"
+          },
+          "attachments": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "payload": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+# Development log
+
+## 12.12.2026 13:28 MSK — Project intake
+
+Codex inspected the repository root, the product README, the kit entry point and its mandatory development guide. `Get-ChildItem -Force -Name` and `Get-Content -Raw README.md` exited 0. The root contains Git metadata, a license, a one-heading README and the copied kit. Created this log and `docs/DECISIONS.md` for D001 and D002. No runtime has been implemented, so runtime checks are pending. The operator selects the deployment target, development SELinux mode and first acceptance scenario next.
+
+## 12.12.2026 13:32 MSK — Deployment interview
+
+Codex recorded the operator's acceptance and SELinux choices under D002. Read STACK.md, SELECTION.md and boilerplate.toml with Get-Content (exit 0). The target selection conflicts with the Fedora Server 44 floor. Checked the Fedora Project download page, which lists Server 45. Operator to reconcile the target and specify the architecture before profile generation. Implementation and runtime checks are pending.
+## 12.12.2026 13:33 MSK — Capability selection
+
+Codex recorded the operator-approved Fedora Linux 43 x86_64 exception under D002 and opened D003. Read the host-test execution and warning policy with `Get-Content` (exit 0). The operator's host-test choice is pending. No release profile or executable exists yet, so product validation and host tests have not run.
+## 12.12.2026 13:33 MSK — HTTP interface selection
+
+Codex recorded the host-test approval in D003 and opened D004 after reading `docs-boilerplate/NETWORK.md` with `Get-Content` (exit 0). Backfill initiation and WebSocket selection are pending. Runtime and deployment checks await implementation.
+
+## 12.12.2026 13:34 MSK — Backfill entry points
+
+Codex updated D004 with the operator's selection of consumer API and CLI backfill requests. The operator's WebSocket choice remains pending. This change records requirements only. Runtime checks await implementation.
+
+## 12.12.2026 13:34 MSK — Storage selection
+
+Codex recorded WebSockets off in D004. Read `docs-boilerplate/DATABASE.md` with `Get-Content` (exit 0) and opened D005 for storage selection. Product validation and runtime checks await implementation.
+
+## 12.12.2026 14:07 MSK — SQLite selection
+
+Codex recorded the operator's PostgreSQL opt-out and SQLite extension in D005 after inspecting the current decision and log with `Get-Content` (exit 0). No runtime or manifest changed. The operator's brief specifies modules, CLI and HTTP interfaces. Broker selection is the next open interface choice. Runtime verification awaits implementation.
+
+## 12.12.2026 14:07 MSK — External integration selection
+
+Codex recorded the broker decision in D006 and opened D007. Read the integration guide with Get-Content (exit 0). The operator selects optional external integrations next. No executable or dependency manifest changed.
+
+## 12.12.2026 14:08 MSK — Integration choices confirmed
+
+Codex updated D007 with operator approval to omit bot-token access and external inference. Protected diagnostic capture is the next operator choice. This documentation change requires no runtime test.
+
+## 12.12.2026 14:09 MSK — Diagnostics and kit provenance
+
+Codex closed D008 and recorded the copied kit digest in D009. `python -B docs-boilerplate/validate.py --fingerprint` exited 0. Product selections and validation await confirmation of the service identifier and frontend toggle. Runtime checks await implementation.
+
+## 12.12.2026 14:10 MSK — Product profile
+
+Codex closed D009, wrote selected.toml, generated PROFILE.md using the kit renderer, copied the standalone AGENTS.md template and appended product rules. Replaced the one-heading README and drafted architecture, development, stack, host-test and account integration guides. The fingerprint command succeeded. Both python -B docs-boilerplate/validate.py --selections docs/selected.toml and python -B docs-boilerplate/validate.py --product . exited 1 at the approved Fedora exception. Separate Python assertions verified the fingerprint, all feature keys and types, template prefix and exact profile text for the four active guards (exit 0). The operator owns the D010 ingress choice. The HTTP contract, operations inventory, uninstall procedure, dependency approvals and runtime implementation are pending.
+## 12.12.2026 14:34 MSK — Loopback API
+
+Codex closed D010, updated ARCHITECTURE.md and linked the draft HTTP.md consumer contract from README.md. The draft specifies local authorization, backfill requests, callback envelopes, timestamps and acknowledgments. Media byte delivery needs an operator decision because it changes the wire contract and storage requirements. Runtime and host checks await implementation.
+
+## 12.12.2026 14:47 MSK — Media contract and dependency proposal
+
+Codex recorded D011 and D012, revised HTTP.md, ARCHITECTURE.md and README.md, drafted OPERATIONS.md and UNINSTALL.md, and recorded the Python proposal in STACK.md. The local Windows interpreter reports CPython 3.14.7. The pip Linux-target wheel-only dry run with Telethon exited 1 because pyaes publishes source only. A second dry run resolved the other roots and rsa (exit 0). Used published hashes for Telethon and pyaes, excluded the Windows-only colorama marker and reviewed metadata for the target. Nothing installed. An initial local report read failed on the default Windows codec and was retried successfully with UTF-8. The kit check_product function passed against the actual profile and selected guards, independent of the previously reported stock selection rejection. Parsed all three HTTP JSON examples, checked provider-neutral terminology and counted 23 package digests. Operator approval of the proposed dependency set is pending. Runtime, cache recovery, dependency advisory review and Fedora deployment checks remain open.
+
+## 12.12.2026 17:42 MSK — Release 0.1.0 implementation and local acceptance
+
+Codex implemented D001 through D013 across src/messenger_read_only, the Bash CLI, deployment and host scripts, tests, the definition-only contract bundle and live product documents. D012 approval was recorded before adding dependency manifests. Built the portable pyaes wheel inside the isolated build venv with SOURCE_DATE_EPOCH=315532800 after verifying the approved source hash. Added separate hashed runtime, build, test and product locks and an offline wheelhouse. Checked all 23 exact dependency versions against PyPI metadata; none listed advisories at review time. The pyaes AES-128 known-answer test passed.
+
+Implemented SQLite migrations before modifying their consumers. Initial recovery tests covered clean bootstrap, competing writers, rollback after invalid SQL, checksum rejection, unchanged reruns and retained registrations. Verified the second and third schema upgrades on fresh copies of the preceding schema. The backend now includes the loopback HTTP API, account supervision, typed native updates and raw service actions, account-scoped deletion matching, job cursors, durable callback retries, diagnostics-free status reporting, protected registration and lazy media cache. The release includes a systemd unit, root install/update entry points, installed host probes, config migration and manual teardown inventory.
+
+The first loopback backfill fixture used a post created after the fixed request cutoff; the scan correctly excluded it. Corrected the fixture to use a historical post. The first Windows service-process smoke test passed its HTTP and CLI checks but timed out while cleaning up MSYS launcher children. Changed the Windows fixture to own the actual daemon process directly and retained Bash for the public status check. A scoped follow-up found no remaining matching fixture process. Both regressions have passing checks. The production target remains Linux.
+
+Local verification used CPython 3.14.7, the pinned pytest 9.2.0 and pytest-asyncio 1.5.0 wheels. The Windows run loaded the Python implementations from the approved Linux HTTP wheels. With Git Bash on PATH, PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 and the approved test packages on PYTHONPATH, python -B -m pytest -o pythonpath= -p pytest_asyncio.plugin -q tests exited 0: 11 passed against the installed product wheel. Coverage includes the empty startup, real Bash CLI status, configuration preservation, host warning decisions, two account transports, service actions, edit/deletion scope, credentialed operator workflow with mocked login, actual loopback callbacks, restart retries, job isolation, coalesced cold media reads, failed transfer cleanup and expiry. The four public Bash files passed bash -n and git ls-files --stage confirms mode 100755. Only these four files were staged to record their executable mode. No product commit or remote deployment was made.
+
+python -B docs-boilerplate/validate.py and python -B -m unittest discover -s docs-boilerplate/tests exited 0 (11 kit tests). The unchanged --product . invocation exited 1 at the approved Fedora 43 exception. Calling the kit's independent check_product document checks on the selected guards succeeded. Separate checks verified the kit fingerprint, local links, JSON examples and schemas, provider-neutral consumer terminology, Python docstring and parameter coverage, all 24 wheel hashes and packaged source/migration content. The final application wheel hash is c60937e51fb3707750a8083a9ee0773a56c9d3d8e220fd2fdfc5a653f25d5477.
+
+Pending acceptance: the operator supplies a disposable Fedora 43 x86_64 host with authorized access for exact RPM review, native tests and Ruff, root/sudo install and update reruns, interruption/retirement checks and manual uninstall. A designated account and test source are needed for live upstream login, event, backfill and media checks. IDE hover/signature display has not been exercised. Host and upstream support remain unverified.
+
+## 13.12.2026 15:50 MSK — Release commit preparation
+
+Codex reviewed the release inventory and origin/main tracking branch at the operator's request to commit and push D013. No new design decision. git ls-files --stage confirmed all four wrappers have mode 100755. Both python -B docs-boilerplate/validate.py --selections docs/selected.toml and python -B docs-boilerplate/validate.py --product . exited 1 on the approved D002 Fedora 43 exception. Prior runtime checks and pending host acceptance remain as recorded above.

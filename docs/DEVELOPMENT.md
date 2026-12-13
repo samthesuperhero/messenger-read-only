@@ -1,0 +1,41 @@
+# Development
+
+The product selections live in `docs/selected.toml`. The generated profile is `docs/PROFILE.md`. The copied kit in `docs-boilerplate/` supplies the baseline and stays intact. See the [chronological log](DEVLOG.md) and [decision records](DECISIONS.md).
+
+Run `python -B docs-boilerplate/validate.py` to check the kit. Add `--fingerprint` to inspect provenance, `--selections docs/selected.toml` to check values or `--product .` to check the generated product. The unchanged validator stops at the Fedora release exception before checking later product requirements.
+
+## Working environment
+
+Use CPython 3.14 and the checked-in Linux x86_64 wheelhouse on the selected Fedora host. From the checkout root, as an unprivileged developer, create an isolated environment and use the exact offline locks.
+
+```bash
+python3.14 -m venv .venv
+.venv/bin/python -m pip install --no-index --only-binary=:all: --find-links wheelhouse --require-hashes -r requirements-build.lock
+.venv/bin/python -m pip install --no-index --only-binary=:all: --find-links wheelhouse --require-hashes -r requirements-runtime.lock -r requirements-test.lock -r requirements-product.lock
+.venv/bin/python -m pip check
+.venv/bin/python -m pytest -q tests
+.venv/bin/ruff check src scripts tests
+```
+
+Application source lives in src/messenger_read_only. db.py manages ordered, immutable SQL scripts. events.py owns envelopes, fan-out and backfill jobs. monitor.py owns account sessions and ingestion. http.py serves authorized requests and dispatches callbacks. media.py owns lazy downloads and cleanup. service.py owns process lifetime. cli.py implements operator commands. scripts/lifecycle.py and scripts/config_migration.py own deployment and configuration migration. The host probes under tests/host ship into the deployed release. The contract directory contains definition-only schemas, topology and a sample for consumer projects.
+
+For a local development run use private absolute directories and the example INI. The two shell variables below are the absolute durable state and cache directories created under the current checkout. The CLI interpreter override points the Bash wrapper at the development venv. Run status in a second shell with the same settings.
+
+```bash
+export MESSENGER_READ_ONLY_STORAGE__STATE="$PWD/.local/state"
+export MESSENGER_READ_ONLY_STORAGE__CACHE="$PWD/.local/cache"
+export MESSENGER_READ_ONLY_PYTHON="$PWD/.venv/bin/python"
+./messenger-read-only --config config.example.ini serve
+```
+
+In the second shell use `./messenger-read-only --config config.example.ini status`. On Linux SIGTERM and SIGINT stop the listener and cancel the supervised workers. Database work is committed before retry cursors advance.
+
+## Documentation and editor settings
+
+For PyCharm select the project venv, mark src as a source root and choose reStructuredText for Python docstrings. Use soft wrap only if desired. Disable hard wrapping, width-driven formatting and format-on-save. Keep Ruff E501 and W505 disabled. Shell source uses native comments for prerequisites and exit behavior. SQL files explain table ownership, constraints and transaction scope. IDE hover and signature rendering remain unverified in this environment. Review each changed interface and its callers in addition to lint diagnostics.
+
+## Verification evidence
+
+The development host runs Windows and Git Bash. Local verification used CPython 3.14, the installed portable account client and the Python implementations from the approved Linux HTTP dependency wheels. Live HTTP tests exercised actual loopback sockets. Account updates, history and media source reads used fixtures. The Fedora-native extension modules, systemd activation, root provisioning, full removal and credentialed upstream behavior require a disposable deployment host. See the [verification record](DEVLOG.md).
+
+Build the product wheel with the approved build environment after a versioned source change. Use `python -m pip wheel --no-index --no-deps --no-build-isolation -w wheelhouse .` with SOURCE_DATE_EPOCH=315532800. Verify its contents and update requirements-product.lock with its new digest. Dependency changes require an explicit D012 revision.
