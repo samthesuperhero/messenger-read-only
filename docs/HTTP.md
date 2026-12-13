@@ -1,6 +1,8 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract 0.1.3.** These interfaces are implemented in release 0.1.3. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
+**Consumer contract 0.1.4.** These interfaces are implemented in release 0.1.4. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
+
+Contract 0.1.4 extends the 0.1 envelope. Existing endpoint paths, payload shape, event ID calculation and retry bytes are unchanged. Both delivery endpoints may receive older envelopes indefinitely while pending work drains. Implement [reconciliation](#reconcile-a-post) before using callbacks to update a current-state view.
 
 ## Connections and authorization
 
@@ -37,6 +39,10 @@ Implement two HTTP POST handlers at the configured URLs. The live handler receiv
   "source_id": "s1",
   "post_id": "101",
   "observed_at": "12.12.2026 14:34:00",
+  "source_sequence": 184731,
+  "message_created_at": null,
+  "message_edited_at": null,
+  "delivery_mode": "live",
   "job_id": null,
   "payload": null,
   "attachments": []
@@ -50,9 +56,52 @@ Implement two HTTP POST handlers at the configured URLs. The live handler receiv
 | kind | Change or snapshot type from the list above. |
 | account_id, source_id, post_id | Together identify the post in the monitored account's view. Store all three. |
 | observed_at | When the aggregator observed the change or snapshot. All formatted timestamps use Europe/Moscow and DD.MM.YYYY HH:mm:ss in 24-hour time. |
+| source_sequence | Positive signed 64-bit JSON integer. Compare numerically only within one account and source. Use lossless integer parsing. |
+| message_created_at | Original post creation time from payload.date or null if unavailable. |
+| message_edited_at | Source edit time from payload.edit_date or null if unavailable. Null does not prove that a post is unedited. |
+| delivery_mode | `live` for creation, edit and deletion or `backfill` for a snapshot. |
 | job_id | Backfill job ID for snapshots. Null for live changes. |
 | payload | Native message object for creations, edits and snapshots. Preserve unfamiliar fields and nested type discriminators. A deletion carries its post identity even if the former payload is unavailable. |
 | attachments | Array of downloadable file descriptors. Empty for deletions and posts without downloadable files. The same descriptor shape applies to live changes and historical snapshots. |
+
+## Observation sequence and compatibility
+
+New deliveries include all four fields `source_sequence`, `message_created_at`, `message_edited_at` and `delivery_mode`. Legacy envelopes omit the entire group. A partial group violates this contract. Deletions carry null message times, null payload and no attachments. The service does not manufacture a deletion timestamp. All envelope times use the same Moscow format as `observed_at`.
+
+One committed observation receives one sequence shared across its recipients. The first routed observation in a new account/source stream starts at 1. Committed live observations and individual history results share that counter. Two accounts watching the same source have independent sequences. Retries reuse the stored body and event ID. Replaying an observation while its sequenced delivery records survive reuses its sequence. A new observation of an identical payload after deduplication expiry may have a new sequence with the same event ID.
+
+**Gaps are normal.** For example, an intervening snapshot may belong to another consumer. Do not wait for missing numbers, reject every event below a source-wide maximum, or infer a count of lost posts. A high sequence indicates a later observation by this installation. A historical scan can observe an older revision after a live edit. Concurrent callbacks and retries can arrive in any order. Use the per-post rules below. A restored or replaced database can rewind counters. Coordinate a projection rebuild with the operator after such a reset.
+
+## Reconcile a post
+
+Use a shared durable transaction for both HTTP handlers. Authenticate and validate the request, including the event kind allowed on that endpoint. Deduplicate `event_id` per consumer across both handlers. Serialize changes to the row identified by the exact string tuple `(account_id, source_id, post_id)`, including when creating it for the first time. A duplicate must not repeat application effects.
+
+For a current-state projection keep the event with the lexicographically greatest **comparison tuple** below. Compare each item numerically unless otherwise indicated, proceeding to the next only on equality. Retain this tuple with the winning event ID even if you discard its payload.
+
+1. **Deletion flag.** Use 1 for `post.deleted`, otherwise 0. A deletion wins even before any creation is known. Clear projected content and attachments and retain the deletion marker for the life of the identity. Late edits, creations and snapshots cannot resurrect it.
+2. **Edit evidence.** Use 1 for `post.edited` or a non-null edit time, otherwise 0. For a legacy envelope read edit and creation times from `payload.edit_date` and `payload.date` when available. The kind identifies the delivery mode for old envelopes.
+3. **Revision time.** Use the edit time when present, otherwise the creation time. Parse `DD.MM.YYYY HH:mm:ss` into calendar components in Moscow time. Compare chronologically, never by the original string. Missing times precede all known times. Never substitute `observed_at` or arrival time.
+4. **Kind priority.** Use 3 for deletion, 2 for edit, 1 for creation and 0 for snapshot. A later dated revision in a snapshot can repair a missed edit. An equally dated snapshot cannot replace a live edit.
+5. **Observation sequence.** Use `source_sequence` or 0 for a legacy event. This resolves ties between same-kind revisions with equal times. A later sequence alone cannot override the preceding rules.
+6. **Stable tie-breaker.** Compare opaque event IDs in ascending byte order of their UTF-8 encoding, keeping the larger ID. For a repeated ID keep the first processed copy.
+
+Record even a losing event as processed. If tracking backfill progress, count each distinct snapshot under its job even if it loses the projection comparison. Commit the deduplication record, projection, job progress and any downstream outbox changes atomically before returning 2xx. Return 2xx for a known duplicate or successfully processed stale observation. Return a retryable error if the transaction fails.
+
+This rule gives consumers a deterministic preference when revision evidence is incomplete. Identical timestamps have one-second resolution. Equal-time changes, missing edit times and missing source events can make the exact historical order unknowable. Keep a separate event log if historical observations matter. A backfill never proves that an absent post was deleted.
+
+### Worked example
+
+The [reconciliation fixtures](../contract/reconciliation.json) contain complete synthetic callbacks and expected winners after each arrival. The first creation is a legacy delivery. The [Python reference](../examples/reconcile.py) implements the comparison for validated envelopes. The caller provides authentication, deduplication and transactional storage.
+
+| Arrival | Sequence | Evidence | Projected winner |
+| --- | ---: | --- | --- |
+| edit | 1 | Edited at 01.01.2027 00:00:02 | edit |
+| original | absent | Created at 31.12.2026 23:59:58 | edit |
+| stale | 2 | Snapshot with no edit evidence | edit |
+| edit | 1 | Duplicate event ID | edit |
+| next | 3 | Snapshot edited at 01.01.2027 00:00:04 | next |
+| delete | 4 | Deletion marker | delete |
+| late | 5 | Snapshot arriving after deletion | delete |
 
 ## Download an attachment
 

@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from telethon import types
 
 from messenger_read_only.cli import main, report
 from messenger_read_only.config import Policy, Settings
@@ -65,7 +66,7 @@ def snapshot(db,token):
     """
     job = request_job(db,"c","a","10",1,token)
     with db:
-        enqueue(db,"a","10",7,"post.snapshot",job=job,consumer="c")
+        enqueue(db,"a","10",7,"post.snapshot",types.Message(id=7,peer_id=types.PeerUser(10),message="sample"),job,"c")
         db.execute("UPDATE jobs SET scanned=1 WHERE id=?",(job,))
     return job,db.execute("SELECT event FROM deliveries WHERE job=?",(job,)).fetchone()[0]
 
@@ -270,7 +271,7 @@ def test_ack_before_scan_end(site):
     db,_,_ = site
     job = request_job(db,"c","a","10",1,"ongoing")
     with db:
-        enqueue(db,"a","10",1,"post.snapshot",job=job,consumer="c")
+        enqueue(db,"a","10",1,"post.snapshot",types.Message(id=1,peer_id=types.PeerUser(10),message="sample"),job,"c")
         db.execute("UPDATE deliveries SET done=1,settled_at=?",(time.time()-180*86400,))
     prune(db,Policy(),time.time())
     assert job_status(db,"c",job) == dict(job_id=job,state="running",delivered_count=1)

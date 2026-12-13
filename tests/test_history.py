@@ -124,6 +124,7 @@ async def test_page_resume(tmp_path,stop,total):
         else:
             await page
         assert tuple(db.execute("SELECT cursor,scanned FROM jobs").fetchone()) == (total-stop+1,0)
+        assert db.execute("SELECT last_sequence FROM source_sequences").fetchone()[0] == stop
     with closing(connect(path)) as db:
         monitor = Monitor(None,db)
         monitor.clients["a"] = SimpleNamespace(iter_messages=history)
@@ -135,3 +136,4 @@ async def test_page_resume(tmp_path,stop,total):
         assert db.execute("SELECT scanned FROM jobs").fetchone()[0]
         assert offsets[1] == total-stop+1
         assert [int(row[0]) for row in db.execute("SELECT json_extract(body,'$.post_id') FROM deliveries ORDER BY rowid")] == list(range(total,0,-1))
+        assert [row[0] for row in db.execute("SELECT source_sequence FROM deliveries ORDER BY rowid")] == list(range(1,total+1))

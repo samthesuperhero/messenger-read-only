@@ -44,6 +44,29 @@ class MigrationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     migrate(db, root)
 
+    def test_sequence_upgrade(self) -> None:
+        """Preserve legacy retry bytes and roll back a failed sequence allocation."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for file in (Path(__file__).parents[1]/"src/messenger_read_only").glob("000[1-6].sql"):
+                (root/file.name).write_bytes(file.read_bytes())
+            with closing(connect(root/"state.db")) as db:
+                migrate(db,root)
+                with db:
+                    db.execute("INSERT INTO accounts(id,identity) VALUES ('a',1)")
+                    db.execute("INSERT INTO sources VALUES ('a','10','sample')")
+                    db.execute("INSERT INTO consumers VALUES ('c','hash','live','history','secret')")
+                    db.execute("INSERT INTO deliveries(event,consumer,body,attempts,due,blocked) VALUES ('old','c',?,3,500,1)",(' { "version": "0.1" } ',))
+                before = tuple(db.execute("SELECT * FROM deliveries").fetchone())
+                migrate(db)
+                with self.assertRaises(sqlite3.IntegrityError),db:
+                    db.execute("INSERT INTO source_sequences VALUES ('a','10',1)")
+                    db.execute("UPDATE deliveries SET source_sequence=0")
+                migrate(db)
+                self.assertEqual(tuple(db.execute("SELECT * FROM deliveries").fetchone()),before+(None,None))
+                self.assertFalse(db.execute("SELECT 1 FROM source_sequences").fetchone())
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
+
     def test_delivery_upgrade(self) -> None:
         """Preserve v5 work through upgrade, interrupted settlement and a repeat migration."""
         with tempfile.TemporaryDirectory() as tmp:

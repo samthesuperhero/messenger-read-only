@@ -163,6 +163,7 @@ async def test_failed_batch_restart(deployment):
             assert client._message_box.session_state()[0]["pts"] == 13
             await client._save_states_and_entities()
     assert report(db)["accounts"][0]["pending_updates"] == 3
+    assert db.execute("SELECT last_sequence FROM source_sequences").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 1
     with closing(SQLiteSession(str(deployment.cfg.session("a")))) as session:
         assert session.get_update_state(0).pts == 10
@@ -171,6 +172,7 @@ async def test_failed_batch_restart(deployment):
         async with online(Monitor(deployment.cfg,reopened)):
             assert report(reopened)["accounts"][0]["pending_updates"] == 0
             assert [r[0] for r in reopened.execute("SELECT json_extract(body,'$.post_id') FROM deliveries ORDER BY rowid")] == ["11","12","13"]
+            assert [r[0] for r in reopened.execute("SELECT json_extract(body,'$.source_sequence') FROM deliveries ORDER BY rowid")] == [1,2,3]
 
 
 @pytest.mark.asyncio

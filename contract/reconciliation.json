@@ -1,0 +1,178 @@
+{
+  "events": [
+    {
+      "version": "0.1",
+      "event_id": "original",
+      "kind": "post.created",
+      "account_id": "a1",
+      "source_id": "s1",
+      "post_id": "101",
+      "observed_at": "31.12.2026 23:59:58",
+      "job_id": null,
+      "payload": {
+        "_": "Message",
+        "id": 101,
+        "message": "first",
+        "date": "31.12.2026 23:59:58",
+        "edit_date": null
+      },
+      "attachments": []
+    },
+    {
+      "version": "0.1",
+      "event_id": "edit",
+      "kind": "post.edited",
+      "account_id": "a1",
+      "source_id": "s1",
+      "post_id": "101",
+      "source_sequence": 1,
+      "message_created_at": "31.12.2026 23:59:58",
+      "message_edited_at": "01.01.2027 00:00:02",
+      "delivery_mode": "live",
+      "observed_at": "01.01.2027 00:00:11",
+      "job_id": null,
+      "payload": {
+        "_": "Message",
+        "id": 101,
+        "message": "revised",
+        "date": "31.12.2026 23:59:58",
+        "edit_date": "01.01.2027 00:00:02"
+      },
+      "attachments": []
+    },
+    {
+      "version": "0.1",
+      "event_id": "stale",
+      "kind": "post.snapshot",
+      "account_id": "a1",
+      "source_id": "s1",
+      "post_id": "101",
+      "source_sequence": 2,
+      "message_created_at": "31.12.2026 23:59:58",
+      "message_edited_at": null,
+      "delivery_mode": "backfill",
+      "observed_at": "01.01.2027 00:00:12",
+      "job_id": "j2",
+      "payload": {
+        "_": "Message",
+        "id": 101,
+        "message": "first",
+        "date": "31.12.2026 23:59:58",
+        "edit_date": null
+      },
+      "attachments": []
+    },
+    {
+      "version": "0.1",
+      "event_id": "next",
+      "kind": "post.snapshot",
+      "account_id": "a1",
+      "source_id": "s1",
+      "post_id": "101",
+      "source_sequence": 3,
+      "message_created_at": "31.12.2026 23:59:58",
+      "message_edited_at": "01.01.2027 00:00:04",
+      "delivery_mode": "backfill",
+      "observed_at": "01.01.2027 00:00:13",
+      "job_id": "j3",
+      "payload": {
+        "_": "Message",
+        "id": 101,
+        "message": "latest",
+        "date": "31.12.2026 23:59:58",
+        "edit_date": "01.01.2027 00:00:04"
+      },
+      "attachments": []
+    },
+    {
+      "version": "0.1",
+      "event_id": "delete",
+      "kind": "post.deleted",
+      "account_id": "a1",
+      "source_id": "s1",
+      "post_id": "101",
+      "source_sequence": 4,
+      "message_created_at": null,
+      "message_edited_at": null,
+      "delivery_mode": "live",
+      "observed_at": "01.01.2027 00:00:14",
+      "job_id": null,
+      "payload": null,
+      "attachments": []
+    },
+    {
+      "version": "0.1",
+      "event_id": "late",
+      "kind": "post.snapshot",
+      "account_id": "a1",
+      "source_id": "s1",
+      "post_id": "101",
+      "source_sequence": 5,
+      "message_created_at": "31.12.2026 23:59:58",
+      "message_edited_at": "01.01.2027 00:00:04",
+      "delivery_mode": "backfill",
+      "observed_at": "01.01.2027 00:00:15",
+      "job_id": "j5",
+      "payload": {
+        "_": "Message",
+        "id": 101,
+        "message": "latest",
+        "date": "31.12.2026 23:59:58",
+        "edit_date": "01.01.2027 00:00:04"
+      },
+      "attachments": []
+    }
+  ],
+  "scenarios": [
+    {
+      "arrival": [
+        "edit",
+        "original",
+        "stale",
+        "edit",
+        "next",
+        "delete",
+        "late"
+      ],
+      "winner_after_each": [
+        "edit",
+        "edit",
+        "edit",
+        "edit",
+        "next",
+        "delete",
+        "delete"
+      ]
+    },
+    {
+      "arrival": [
+        "delete",
+        "stale",
+        "original",
+        "edit",
+        "next"
+      ],
+      "winner_after_each": [
+        "delete",
+        "delete",
+        "delete",
+        "delete",
+        "delete"
+      ]
+    },
+    {
+      "arrival": [
+        "next",
+        "original",
+        "stale",
+        "edit"
+      ],
+      "winner_after_each": [
+        "next",
+        "next",
+        "next",
+        "next"
+      ]
+    }
+  ]
+}

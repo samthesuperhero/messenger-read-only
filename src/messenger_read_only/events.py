@@ -37,6 +37,34 @@ def key(*parts: object) -> str:
     return hashlib.sha256(json.dumps(parts, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
+def observation(db: sqlite3.Connection, account: str, source: str, event: str, consumer: str | None, now: float) -> tuple[int,float] | None:
+    """Allocate one durable position per routed observation under the existing writer lock.
+
+    :param db: Connection already writing the post in the caller's transaction.
+    :param account: Local account label defining the sequence scope with source.
+    :param source: Signed decimal source ID.
+    :param event: Original payload-based event ID, independent of allocation and delivery.
+    :param consumer: Only this backfill recipient, or all matching live routes when None.
+    :param now: Unix seconds for a first observation.
+    :returns: Position and original timestamp, or None when no new recipient needs work.
+    """
+    missing = db.execute("""SELECT 1 FROM routes r WHERE r.account=? AND r.source=?
+                            AND (? IS NULL OR r.consumer=?)
+                            AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event=? AND d.consumer=r.consumer)
+                            LIMIT 1""",(account,source,consumer,consumer,event)).fetchone()
+    if not missing:
+        return None
+    # A new route may see a replay while another consumer retains only an ID.
+    prior = db.execute("""SELECT source_sequence,source_observed_at FROM deliveries
+                          WHERE event=? AND source_sequence IS NOT NULL LIMIT 1""",(event,)).fetchone()
+    if prior:
+        return prior[0],prior[1]
+    sequence = db.execute("""INSERT INTO source_sequences(account,source,last_sequence) VALUES (?,?,1)
+                             ON CONFLICT(account,source) DO UPDATE SET last_sequence=last_sequence+1
+                             RETURNING last_sequence""",(account,source)).fetchone()[0]
+    return sequence,now
+
+
 def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: str, message=None, job: str | None = None, consumer: str | None = None) -> None:
     """Record a scoped observation and fan it out inside the caller's transaction.
 
@@ -48,7 +76,12 @@ def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: 
     :param message: Native message or None for deletion.
     :param job: Backfill job ID or None for live.
     :param consumer: Destination restricted to this consumer for a backfill.
+    :raises ValueError: Inconsistent event type, message or delivery scope.
     """
+    if kind not in ("post.created","post.edited","post.deleted","post.snapshot") or (message is None) != (kind=="post.deleted"):
+        raise ValueError("invalid post observation")
+    if (kind=="post.snapshot") != (job is not None) or (job is None) != (consumer is None):
+        raise ValueError("invalid delivery scope")
     payload = json.loads(message.to_json(default=native_json)) if message is not None else None
     event = key(account, source, post, kind, job, payload)
     files = []
@@ -61,12 +94,22 @@ def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: 
             db.execute("INSERT OR IGNORE INTO media (id,account,source,post,native,name,mime,size) VALUES (?,?,?,?,?,?,?,?)", (identifier, account, source, post, native, info.name, info.mime_type, info.size))
             files.append(dict(id=identifier, download_path=f"/v1/attachments/{identifier}", filename=info.name, media_type=info.mime_type, size_bytes=info.size))
     db.execute("INSERT OR IGNORE INTO posts VALUES (?,?,?)", (account,source,post))
-    if job is None:
-        db.execute("UPDATE accounts SET observed_at=? WHERE id=?", (time.time(),account))
-    body = dict(version="0.1", event_id=event, kind=kind, account_id=account, source_id=source, post_id=str(post), observed_at=stamp(time.time()), job_id=job, payload=payload, attachments=files)
-    # Schedule new work at its real enqueue time so a busy feed cannot starve due retries.
     now = time.time()
-    db.execute("INSERT OR IGNORE INTO deliveries(event,consumer,job,body,created_at,due) SELECT ?,consumer,?,?,?,? FROM routes WHERE account=? AND source=? AND (? IS NULL OR consumer=?)", (event,job,json.dumps(body,ensure_ascii=False),now,now,account,source,consumer,consumer))
+    if job is None:
+        db.execute("UPDATE accounts SET observed_at=? WHERE id=?", (now,account))
+    position = observation(db,account,source,event,consumer,now)
+    if position is None:
+        return
+    sequence,observed = position
+    body = dict(version="0.1", event_id=event, kind=kind, account_id=account, source_id=source,
+                post_id=str(post), observed_at=stamp(observed), job_id=job, payload=payload, attachments=files,
+                source_sequence=sequence, delivery_mode="backfill" if job is not None else "live",
+                message_created_at=payload.get("date") if payload else None,
+                message_edited_at=payload.get("edit_date") if payload else None)
+    db.execute("""INSERT INTO deliveries(event,consumer,job,body,created_at,due,source_sequence,source_observed_at)
+                  SELECT ?,consumer,?,?,?,?,?,? FROM routes WHERE account=? AND source=? AND (? IS NULL OR consumer=?)
+                  ON CONFLICT(event,consumer) DO NOTHING""",
+               (event,job,json.dumps(body,ensure_ascii=False),now,now,sequence,observed,account,source,consumer,consumer))
 
 
 def request_job(db: sqlite3.Connection, consumer: str, account: str, source: str, days: int, token: str, policy: Policy = Policy()) -> str:

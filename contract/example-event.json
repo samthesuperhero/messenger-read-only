@@ -5,6 +5,10 @@
   "account_id": "reader",
   "source_id": "-1000000000001",
   "post_id": "101",
+  "source_sequence": 184729,
+  "message_created_at": "12.12.2026 14:33:58",
+  "message_edited_at": null,
+  "delivery_mode": "live",
   "observed_at": "12.12.2026 14:34:00",
   "job_id": null,
   "payload": {
