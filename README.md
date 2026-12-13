@@ -1,6 +1,135 @@
 # messenger-read-only
 
-A single Python service monitors messages through multiple authorized user accounts and delivers creations, edits and observed deletions to subscribed consumers over HTTP. It starts with zero accounts, sources and consumers. Historical scans can be started through the local consumer API or the operator CLI. Attachments download on first access. The default cache retention is 60 idle days.
+Monitor chats and channels through one or more user accounts. The service sends new posts, edits and observed deletions to local HTTP consumers.
+
+## 1. Install
+
+Use **Fedora Linux 43 x86_64** with Python 3.14, Git and SELinux disabled. Run these commands in Bash as **root**. If you use sudo, start with `sudo -i`. Keep that shell open for the setup steps.
+
+Start in the directory where you want to keep the repository. Git creates `./messenger-read-only` there. The sample account is `primary` and the consumer is `reader`. The prompts set `source_id` to the signed number from the dialog list and `source_name` to your display label.
+
+```bash
+git clone https://github.com/samthesuperhero/messenger-read-only.git ./messenger-read-only
+cd ./messenger-read-only
+./install --verbose
+```
+
+Review the package list when prompted. The installer creates the service account, installs the application and starts the systemd service. You can install with zero accounts and no credentials. Check that the service is ready.
+
+```bash
+curl -fsS http://127.0.0.1:8765/ready
+```
+
+Expect `{"status":"ready"}`. On a new installation, **skip to step 3**.
+
+## 2. Update an existing installation
+
+Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-014) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
+
+```bash
+cd ./messenger-read-only
+./update --verbose
+curl -fsS http://127.0.0.1:8765/ready
+```
+
+You can also run `sudo ./install --verbose` or `sudo ./update --verbose` directly from the repository directory. Existing registrations survive updates.
+
+## 3. Register a user account
+
+From the repository directory in your root or `sudo -i` shell, define this shortcut **once per shell**. It runs the installed CLI as the service account so session files stay accessible to the service. It forwards all arguments unchanged.
+
+```bash
+# Continue from the repository directory used above.
+mro() { runuser -u messenger-read-only -- /opt/messenger-read-only/current/bin/messenger-read-only "$@"; }
+mro status
+```
+
+**Before the first account only**, obtain your Telegram application’s numeric API ID and API hash. Open the configuration file and set `api_id` under `[account]`. Save and close the editor.
+
+```bash
+vi /etc/messenger-read-only/config.ini
+```
+
+Enter the API hash at the hidden prompt. These commands use the default secret path and refuse to overwrite an existing hash.
+
+```bash
+(umask 077; set -o noclobber; systemd-ask-password "Application API hash" > /etc/messenger-read-only/secrets/telegram-api-hash.secret)
+chown root:messenger-read-only /etc/messenger-read-only/secrets/telegram-api-hash.secret
+chmod 0640 /etc/messenger-read-only/secrets/telegram-api-hash.secret
+systemctl restart messenger-read-only.service
+```
+
+Register an existing human account. `primary` is a local label. Enter the phone number as `+` followed by 7–15 digits, then the login code and two-step password if requested.
+
+```bash
+mro account-add primary
+mro status
+```
+
+Repeat `mro account-add` with a different label for each additional account. For a revoked session, follow the [reauthorization instructions](docs/TELEGRAM-USER.md#provisioning).
+
+## 4. Add chats and channels to monitor
+
+List the conversations the account can already access. This briefly pauses monitoring for **all accounts**. Restart the service even if the listing fails.
+
+```bash
+systemctl stop messenger-read-only.service
+mro account-dialogs primary
+systemctl start messenger-read-only.service
+```
+
+Copy the conversation’s `source_id`, including any minus sign. The following commands prompt for that ID and a display name. Run them once for each chat or channel. Replace `primary` with the account label you used above.
+
+```bash
+read -rp 'Chat or channel ID: ' source_id
+read -rp 'Display name: ' source_name
+mro source-add primary "$source_id" "$source_name"
+mro status
+```
+
+Monitoring begins without another restart. The service never joins a chat or channel for you.
+
+## 5. Register a consumer and subscribe it
+
+The example consumer is called `reader`. It runs on this host and accepts HTTP POST requests at `/live` and `/backfill` on port 9090. Replace the label, secret directory and URLs to match your consumer.
+
+Create two credentials **once per consumer**. Give the consumer the values through its secure configuration. It uses `api.secret` to call the service and `callback.secret` to verify incoming callbacks.
+
+```bash
+install -d -o root -g messenger-read-only -m 0750 /etc/messenger-read-only/secrets/reader
+(umask 077; set -o noclobber; python3.14 -c 'import secrets; print(secrets.token_urlsafe(32))' > /etc/messenger-read-only/secrets/reader/api.secret)
+(umask 077; set -o noclobber; python3.14 -c 'import secrets; print(secrets.token_urlsafe(32))' > /etc/messenger-read-only/secrets/reader/callback.secret)
+chown root:messenger-read-only /etc/messenger-read-only/secrets/reader/{api,callback}.secret
+chmod 0640 /etc/messenger-read-only/secrets/reader/{api,callback}.secret
+```
+
+Register both endpoints and their credential files.
+
+```bash
+mro consumer-set reader \
+  --live http://127.0.0.1:9090/live \
+  --history http://127.0.0.1:9090/backfill \
+  --api-token-file /etc/messenger-read-only/secrets/reader/api.secret \
+  --callback-token-file /etc/messenger-read-only/secrets/reader/callback.secret
+```
+
+Grant access to one monitored conversation. Repeat for every account and source the consumer should receive. Use `mro status` to find the signed ID and verify the new route.
+
+```bash
+read -rp 'Monitored chat or channel ID: ' source_id
+mro subscribe reader primary "$source_id"
+mro status
+```
+
+**Optional history request.** Send the last seven days of available history for the same source. Reuse the key to retry this request. Choose a new key for a separate scan.
+
+```bash
+mro backfill reader primary "$source_id" 7 --key "initial-week-primary-$source_id"
+```
+
+## Operation and reference
+
+Attachments download on first access and expire after 60 idle days by default. The installer verifies bundled wheels for offline installation. Run `./install --dry-run --verbose` from the repository root to check prerequisites before installing. To repeat the host checks, run `(cd scripts && ./host-check)` as root.
 
 The upstream client denies unapproved requests, including read receipts, reactions, membership changes and content writes. Only the interactive CLI can log in a user. An authorized attachment download may extend the existing session to the file’s data center.
 
@@ -11,58 +140,5 @@ The service keeps retrying failed callbacks. Inspect blocked work with `delivery
 Consumer developers can start with the [HTTP contract](docs/HTTP.md) and [machine-readable definitions](contract/topology.json). Operators can inspect the [deployment inventory](docs/OPERATIONS.md), [account setup](docs/TELEGRAM-USER.md) and [manual removal procedure](docs/UNINSTALL.md).
 
 New live and backfill events include a per-account, per-source observation sequence and message timestamps. The 0.1 envelope stays compatible with pending deliveries from older releases. Use the [consumer merge rules](docs/HTTP.md#reconcile-a-post) and [tested Python example](examples/reconcile.py) to prevent late snapshots and retries from undoing edits or resurrecting deleted posts.
-
-## First operation
-
-The deployment target is Fedora Linux 43 x86_64 with CPython 3.14 and disabled SELinux, as accepted in the [decision record](docs/DECISIONS.md). The repository includes hash-locked wheels for offline application installation. The install and update scripts operate on a reviewed, clean product checkout. Commit the project files and preserve the executable modes when preparing that checkout. These commands are for a disposable host first. The Windows development environment has verified the application operation and simulated integrations. A full Fedora lifecycle run is still pending.
-
-Run from the product checkout root on the deployment host:
-
-```bash
-sudo ./install --dry-run --verbose
-sudo ./install
-sudo -u messenger-read-only /opt/messenger-read-only/current/bin/messenger-read-only status
-```
-
-The installer verifies the bundled pip wheel and uses it to initialize the release environment offline. If the RPM check fails, the dry run prints the package manager diagnostic and a read-only command to repeat the query.
-
-The initial status has `account_count` and `subscription_count` equal to zero. The backend binds to 127.0.0.1 on port 8765 by default. A local read of `GET /ready` returns HTTP 200 and `{"status":"ready"}`. No application credentials are needed for this operation.
-
-## Register an account and route a source
-
-The following examples use literal local account and consumer labels `primary` and `reader`. The variable `source_id` is the signed decimal ID of a conversation accessible to primary. Obtain it from the dialog listing. The example callback ports and paths represent endpoints served by reader. Configure them to match the consumer deployment.
-
-1. Set the application ID and provision the protected application hash as described in [account setup](docs/TELEGRAM-USER.md).
-2. Run the Bash CLI as the runtime user. Register the account interactively. For dialog discovery or reauthorization of an existing session, stop the service briefly so the CLI can own that session. Enter a phone number starting with `+` and 7–15 digits. For an existing label use `account-add primary --reauthorize` with the same human identity.
-
-```bash
-cli=/opt/messenger-read-only/current/bin/messenger-read-only
-sudo -u messenger-read-only "$cli" account-add primary
-sudo systemctl stop messenger-read-only.service
-sudo -u messenger-read-only "$cli" account-dialogs primary
-sudo systemctl start messenger-read-only.service
-read -rp 'Signed source ID from account-dialogs: ' source_id
-sudo -u messenger-read-only "$cli" source-add primary "$source_id" "Monitored source"
-```
-
-3. Provision separate API and callback credential files for the consumer. The [operations guide](docs/OPERATIONS.md) gives commands and permissions. Register the destination and grant it this account/source pair.
-
-```bash
-sudo -u messenger-read-only "$cli" consumer-set reader --live http://127.0.0.1:9090/live --history http://127.0.0.1:9090/backfill --api-token-file /etc/messenger-read-only/secrets/reader/api.secret --callback-token-file /etc/messenger-read-only/secrets/reader/callback.secret
-sudo -u messenger-read-only "$cli" subscribe reader primary "$source_id"
-sudo -u messenger-read-only "$cli" backfill reader primary "$source_id" 7 --key initial-week
-sudo -u messenger-read-only "$cli" status
-```
-
-Each additional account has its own registration and sources. The status report includes accounts, source labels, per-consumer routes, job acknowledgments, pending deliveries and classified delivery errors. Deletion delivery requires an observed update attributable to a monitored source. Backfill reads the history still available upstream.
-
-## Update and verify
-
-Run `sudo ./update` from the checkout root with a configured Git upstream. Install and update run preflight and smoke checks. To repeat the host checks from the checkout, run:
-
-```bash
-cd scripts
-sudo ./host-check
-```
 
 The [development guide](docs/DEVELOPMENT.md) includes the local test commands and verification limits. The kit validator rejects Fedora 43 under its built-in Fedora 44 floor. The [profile](docs/PROFILE.md) records the operator-approved exception.
