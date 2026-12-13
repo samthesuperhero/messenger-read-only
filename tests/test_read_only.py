@@ -226,11 +226,12 @@ async def test_untrusted_session_never_admitted(settings,ledger,identity):
 
 
 @pytest.mark.asyncio
-async def test_replacement_rollback(settings,ledger):
+async def test_replacement_rollback(settings,ledger,capsys):
     """Preserve legacy session bytes and sidecars across failures and successful publication.
 
     :param settings: Isolated configuration.
     :param ledger: Account database with an existing registration.
+    :param capsys: Captured sanitized CLI warnings.
     """
     old = settings.session("existing")
     old.parent.mkdir(parents=True)
@@ -254,9 +255,12 @@ async def test_replacement_rollback(settings,ledger):
             assert set(old.parent.iterdir()) == {old,prior_wal}
         with pytest.raises(sqlite3.IntegrityError):
             await login(settings,ledger,"duplicate",False)
+        warning = capsys.readouterr().err
+        assert "WARNING" in warning and "official client" in warning and "15555550101" not in warning
         assert not list(settings.session("duplicate").parent.iterdir())
         assert ledger.execute("SELECT session_generation FROM accounts").fetchone()[0] is None
         await login(settings,ledger,"existing",False,True)
+        assert not capsys.readouterr().err
         generation = ledger.execute("SELECT session_generation FROM accounts").fetchone()[0]
         assert generation and settings.session("existing",generation).is_file()
         assert old.read_bytes()==b"prior" and prior_wal.read_bytes()==b"prior-wal"

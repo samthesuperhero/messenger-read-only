@@ -8,7 +8,11 @@ import time
 import uuid
 from datetime import datetime
 
-from .config import stamp
+from .config import Policy, stamp
+
+
+class JobLimit(ValueError):
+    """A consumer already owns the configured maximum number of unsettled jobs."""
 
 
 def native_json(value: object) -> str:
@@ -60,10 +64,12 @@ def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: 
     if job is None:
         db.execute("UPDATE accounts SET observed_at=? WHERE id=?", (time.time(),account))
     body = dict(version="0.1", event_id=event, kind=kind, account_id=account, source_id=source, post_id=str(post), observed_at=stamp(time.time()), job_id=job, payload=payload, attachments=files)
-    db.execute("INSERT OR IGNORE INTO deliveries(event,consumer,job,body) SELECT ?,consumer,?,? FROM routes WHERE account=? AND source=? AND (? IS NULL OR consumer=?)", (event,job,json.dumps(body,ensure_ascii=False),account,source,consumer,consumer))
+    # Schedule new work at its real enqueue time so a busy feed cannot starve due retries.
+    now = time.time()
+    db.execute("INSERT OR IGNORE INTO deliveries(event,consumer,job,body,created_at,due) SELECT ?,consumer,?,?,?,? FROM routes WHERE account=? AND source=? AND (? IS NULL OR consumer=?)", (event,job,json.dumps(body,ensure_ascii=False),now,now,account,source,consumer,consumer))
 
 
-def request_job(db: sqlite3.Connection, consumer: str, account: str, source: str, days: int, token: str) -> str:
+def request_job(db: sqlite3.Connection, consumer: str, account: str, source: str, days: int, token: str, policy: Policy = Policy()) -> str:
     """Persist an idempotent request after checking the current route.
 
     :param db: Idle SQLite connection owned by the caller.
@@ -72,6 +78,8 @@ def request_job(db: sqlite3.Connection, consumer: str, account: str, source: str
     :param source: Monitored source identity.
     :param days: Positive whole number of elapsed days.
     :param token: Consumer-scoped idempotency key.
+    :param policy: Maximum unsettled jobs, checked after idempotency under the writer lock.
+    :raises JobLimit: This new job would exceed the consumer quota.
     :returns: Existing or new job ID.
     :raises KeyError: If the consumer lacks a route.
     :raises FileExistsError: If a request key is reused with changed input.
@@ -87,6 +95,8 @@ def request_job(db: sqlite3.Connection, consumer: str, account: str, source: str
             if tuple(old)[1:] != (account, source, days):
                 raise FileExistsError("conflicting idempotency key")
             return old[0]
+        if db.execute("SELECT count(*) FROM jobs WHERE consumer=? AND finished_at IS NULL",(consumer,)).fetchone()[0] >= policy.jobs_per_consumer:
+            raise JobLimit("pending job limit reached")
         identifier = uuid.uuid4().hex
         db.execute("INSERT INTO jobs(id,consumer,account,source,depth,upper,request_key) VALUES(?,?,?,?,?,?,?)", (identifier,consumer,account,source,days,time.time(),token))
         return identifier
@@ -104,8 +114,12 @@ def job_status(db: sqlite3.Connection, consumer: str, identifier: str) -> dict:
     row = db.execute("SELECT scanned,cursor,failure FROM jobs WHERE id=? AND consumer=?", (identifier,consumer)).fetchone()
     if not row:
         raise KeyError("unknown job")
-    total, delivered = db.execute("SELECT count(*),coalesce(sum(done),0) FROM deliveries WHERE job=?", (identifier,)).fetchone()
+    total, delivered, blocked, abandoned = db.execute("SELECT count(*),coalesce(sum(done),0),coalesce(sum(blocked),0),coalesce(sum(abandoned),0) FROM deliveries WHERE job=?", (identifier,)).fetchone()
     if row["failure"]:
         return dict(job_id=identifier,state="failed",delivered_count=delivered,error=row["failure"])
+    if blocked:
+        return dict(job_id=identifier,state="blocked",delivered_count=delivered,blocked_count=blocked)
+    if abandoned and row["scanned"] and total == delivered+abandoned:
+        return dict(job_id=identifier,state="failed",delivered_count=delivered,error="delivery_abandoned")
     state = "completed" if row[0] and total == delivered else "running" if total or row[0] or row[1] else "queued"
     return dict(job_id=identifier, state=state, delivered_count=delivered)

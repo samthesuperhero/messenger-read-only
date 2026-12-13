@@ -1,4 +1,4 @@
-"""Probe current attachment coalescing and the two proposed Phase B concurrency ceilings."""
+"""Exercise attachment coalescing and both cache-miss concurrency ceilings."""
 
 import asyncio
 from contextlib import closing
@@ -10,15 +10,11 @@ from messenger_read_only.media import MediaCache
 from messenger_read_only.monitor import Monitor
 
 
-class LimitExceeded(AssertionError):
-    """An observed peak exceeds a proposed Phase B limit."""
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("accounts,files,ceiling",[
     (1,1,1),
-    pytest.param(1,6,2,marks=pytest.mark.xfail(strict=True,raises=LimitExceeded,reason="Phase B per-account quota pending")),
-    pytest.param(12,12,8,marks=pytest.mark.xfail(strict=True,raises=LimitExceeded,reason="Phase B global quota pending")),
+    (1,6,2),
+    (12,12,8),
 ])
 async def test_download_peak(tmp_path,accounts,files,ceiling):
     """Measure concurrent upstream reads for simultaneous cache misses.
@@ -81,5 +77,4 @@ async def test_download_peak(tmp_path,accounts,files,ceiling):
             await asyncio.sleep(0)
             release.set()
         assert peak and not active and not cache.locks and not cache.users
-        if peak > ceiling:
-            raise LimitExceeded(f"observed {peak} upstream reads, expected at most {ceiling}")
+        assert peak == ceiling

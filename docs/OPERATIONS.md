@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.2 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.3 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -68,8 +68,56 @@ Use the operator CLI `status` and the service journal together. The HTTP readine
 
 The CLI accepts canonical nonzero signed 64-bit decimal source IDs. Copy the value from `account-dialogs`. A job with `invalid_source` is terminal. Correct the registration and submit a new job with a fresh idempotency key.
 
-## Upgrade to 0.1.2
+## Delivery controls
 
-Before updating, preserve a consistent protected snapshot of the database and corresponding sessions with all writers stopped. Run `./update --verbose` as root in the clean tracking checkout. It fetches and fast-forwards the checkout. Verify readiness and CLI status as in the README. Migration 0004 preserves registered legacy paths. Migration 0005 adds inbox rows and gap reporting to the same database. Previous releases reject newer migration ledgers. Rollback requires the matching protected pre-upgrade snapshot and sessions while stopped. Preserve any newer pending work separately before restoring.
+Run as root using the installed wrapper. The list returns up to 100 failed pending events in event ID order, including job ID, attempts, sanitized reason and Moscow timestamps. Use `--after` with the last returned event ID for another page. Inspect the destination and correct the cause before retrying.
+
+```bash
+cli=/opt/messenger-read-only/current/bin/messenger-read-only
+sudo -u messenger-read-only "$cli" status
+sudo -u messenger-read-only "$cli" delivery-list reader
+read -r -p 'Exact failed event ID to retry: ' event
+sudo -u messenger-read-only "$cli" delivery-retry reader "$event"
+```
+
+Retry schedules the existing work immediately and keeps the event ID, attempt count and error state until the next result. A running attempt may finish first. An operator retry can override a requested cooldown. The dispatcher continues automatic retries for blocked deliveries. Redirects and HTTP 4xx except 408, 425 and 429 block on the first failure. Other failures block at the configured attempt threshold. Fix credentials for HTTP 401/403 and verify endpoint paths or schema for persistent 4xx responses.
+
+**Permanent abandonment discards one failed payload.** Use only when that specific consumer should never receive it again. Stop the service first to exclude in-flight callbacks. This briefly interrupts all accounts. Abandonment cannot retract a request already processed by the consumer. Confirm the exact ID independently. The operation leaves a deduplication record, does not count as an acknowledgment and leads to job failure when remaining work settles. Restart the service even if the command is rejected.
+
+```bash
+cli=/opt/messenger-read-only/current/bin/messenger-read-only
+sudo -u messenger-read-only "$cli" delivery-list reader
+read -r -p 'Exact failed event ID to permanently discard: ' event
+systemctl stop messenger-read-only.service
+sudo -u messenger-read-only "$cli" delivery-abandon reader "$event" --confirm
+systemctl start messenger-read-only.service
+sudo -u messenger-read-only "$cli" status
+```
+
+## Resource limits and retention
+
+The additive configuration migration supplies absent options. Use positive integers in config.ini and restart after edits. Retention uses elapsed 24-hour days. A shorter lifetime can apply immediately at restart.
+
+| Section | Option | Default | Meaning |
+| --- | --- | ---: | --- |
+| retention | payload_days | 7 | Clear acknowledged bodies after this many days from acknowledgment. |
+| retention | job_days | 30 | Remove terminal jobs and idempotency keys after scanning ends and every delivery settles. |
+| retention | dedup_days | 90 | Keep settled IDs at least this long from settlement and while their job exists. Must cover payload_days. |
+| limits | downloads_global | 8 | Concurrent upstream attachment cache misses. |
+| limits | downloads_per_account | 2 | Concurrent upstream reads for one account. |
+| limits | scans_per_account | 1 | Concurrent backfill pages on distinct jobs for an account. |
+| limits | jobs_per_consumer | 100 | Unsettled jobs, including blocked jobs. Matching retries still work at capacity. |
+| limits | callbacks_per_consumer | 4 | Concurrent live and history HTTP requests combined per destination. |
+| limits | updates_per_account | 2048 | Waiting native update batches. Saturation logs queue_saturated and triggers checkpoint recovery. |
+| delivery | block_after | 5 | Failed attempts before marking a transient error blocked. |
+| delivery | retry_max_seconds | 300 | Local retry cap. Longer numeric Retry-After values can extend it. |
+
+The sweep runs at startup and hourly. Unknown ages on upgraded rows start at migration. Old attempts lack precise timestamps. An unresolved delivery never expires automatically. Post attribution, inbox data and media references survive retention. Database growth can continue with new posts or a persistent backlog. Do not delete SQLite files to recover space.
+
+Review `status` for pending, blocked and retained abandoned counts and grouped errors. Under `storage`, database_bytes is the SQLite page count times page size, reusable_bytes estimates free pages, free_bytes is available space on the database volume, pending_payload_bytes counts outstanding UTF-8 bodies, oldest_pending is Moscow time and oldest_pending_seconds is age. SQLite normally reuses freed pages internally. Retention does not guarantee filesystem shrinkage or forensic erasure.
+
+## Upgrade to 0.1.3
+
+Before updating, preserve a consistent protected snapshot of the database and corresponding sessions with all writers stopped. Run `./update --verbose` as root in the clean tracking checkout. It fetches and fast-forwards the checkout. Verify readiness and CLI status as in the README. Migration 0004 preserves registered legacy paths. Migration 0005 adds inbox rows and gap reporting to the same database. Migration 0006 introduces lifecycle timestamps and indexes. Close operator CLI sessions before upgrading. Changed revisions stop the old unit before database migration. Allow time and disk space for the migration of existing deliveries. If migration or preflight fails, the unit may remain stopped. Fix the cause and rerun the updater before resuming service. Previous releases reject newer migration ledgers. Rollback requires the matching protected pre-upgrade snapshot and sessions while stopped. Preserve any newer pending work separately before restoring.
 
 Treat every session generation as a credential. A crash or cleanup error can leave unpublished directories. Successful replacement retains prior files. With all writers stopped, compare account IDs and session_generation in the accounts table against the session tree. Preserve the active directory or legacy file and sidecars for each row. Have the owner review obsolete authorizations separately before retiring inactive files. Local deletion does not revoke access remotely.

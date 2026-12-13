@@ -17,5 +17,12 @@ class ConfigMigrationTests(unittest.TestCase):
         result = merge(current,defaults)
         self.assertIn(current,result)
         self.assertIn(b"[media]\r\n",result)
+        self.assertIn(b"jobs_per_consumer = 100\r\n",result)
+        self.assertIn(b"payload_days = 7\r\n",result)
+        self.assertIn(b"retry_max_seconds = 300\r\n",result)
+        custom = current+b"[limits]\r\ncallbacks_per_consumer = 2\r\n"
+        migrated = merge(custom,defaults)
+        self.assertIn(b"callbacks_per_consumer = 2\r\n",migrated)
+        self.assertEqual(merge(migrated,defaults),migrated)
         self.assertEqual(result,merge(result,defaults))
         self.assertEqual(merge(b"",defaults),defaults)

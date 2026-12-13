@@ -44,6 +44,32 @@ class MigrationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     migrate(db, root)
 
+    def test_delivery_upgrade(self) -> None:
+        """Preserve v5 work through upgrade, interrupted settlement and a repeat migration."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for file in (Path(__file__).parents[1]/"src/messenger_read_only").glob("000[1-5].sql"):
+                (root/file.name).write_bytes(file.read_bytes())
+            with closing(connect(root/"state.db")) as db:
+                migrate(db,root)
+                with db:
+                    db.execute("INSERT INTO consumers VALUES ('c','hash','live','history','secret')")
+                    db.execute("INSERT INTO accounts(id,identity) VALUES ('a',1)")
+                    db.execute("INSERT INTO sources VALUES ('a','1','s')")
+                    db.execute("INSERT INTO routes VALUES ('c','a','1')")
+                    db.execute("INSERT INTO jobs VALUES ('j','c','a','1',1,0,0,1,'k',NULL)")
+                    db.execute("INSERT INTO deliveries VALUES ('e','c','j','pending',0,3,123,'http_422')")
+                    db.execute("INSERT INTO deliveries VALUES ('f','c','j','ack',1,1,0,NULL)")
+                migrate(db)
+                with self.assertRaises(sqlite3.IntegrityError),db:
+                    db.execute("UPDATE deliveries SET done=1,settled_at=200 WHERE event='e'")
+                    self.assertEqual(db.execute("SELECT finished_at FROM jobs").fetchone()[0],200)
+                    db.execute("UPDATE deliveries SET abandoned=1")
+                migrate(db)
+                self.assertIsNone(db.execute("SELECT finished_at FROM jobs").fetchone()[0])
+                self.assertEqual(tuple(db.execute("SELECT body,attempts,due,blocked,settled_at FROM deliveries WHERE event='e'").fetchone()),("pending",3,123,1,None))
+                self.assertTrue(db.execute("SELECT settled_at FROM deliveries WHERE event='f'").fetchone()[0])
+
     def test_inbox_upgrade(self) -> None:
         """Upgrade v4 in place and restore the full inbox after an interrupted deletion."""
         with tempfile.TemporaryDirectory() as tmp:

@@ -65,6 +65,28 @@ def prompt_phone() -> str:
     return phone[1:]
 
 
+class UpdateQueue(asyncio.Queue):
+    """Bound native update batches and notify the supervisor when recovery is required."""
+
+    def __init__(self, capacity: int):
+        """Initialize a per-session queue.
+
+        :param capacity: Maximum waiting batches before reconnect from the last checkpoint.
+        """
+        super().__init__(capacity)
+        self.overflow = asyncio.Event()
+
+    def put_nowait(self, item) -> None:
+        """Latch saturation instead of raising into the sender's suppressed exception path.
+
+        :param item: A decoded socket batch or internal catch-up request.
+        """
+        if self.full():
+            self.overflow.set()
+        elif not self.overflow.is_set():
+            super().put_nowait(item)
+
+
 class SecondaryUpdates:
     """Discard secondary copies after transport handling, leaving primary dispatch authoritative."""
 
@@ -146,6 +168,8 @@ class ReadClient(TelegramClient):
         # Telethon connect() and its keepalive bypass _call. Guard the actual sender too.
         self._transport_send = self._sender.send
         self._sender.send = self._checked_send
+        if monitor:
+            self._sender._updates_queue = self._updates_queue = UpdateQueue(cfg.policy.updates_per_account)
 
     def _check(self, request) -> None:
         """Validate one resolved method or nested protocol envelope, denying unknown types.
@@ -277,7 +301,7 @@ class ReadClient(TelegramClient):
         """
         if isinstance(self,ProvisioningClient) or (
             self._admitted.is_set() and self.inbox and not self.inbox.failed
-            and not self._batch_pending and self._updates_error is None
+            and not self._batch_pending and not self._updates_queue.overflow.is_set() and self._updates_error is None
         ):
             await super()._save_states_and_entities()
         elif not self._monitor and self._verified:
@@ -321,7 +345,24 @@ class ReadClient(TelegramClient):
                         self._message_box.try_begin_get_diff(channel,"monitored channel recovery")
                     else:
                         self.inbox.gap()
-        await super().catch_up()
+        # Do not block startup on a full queue before the first dequeue.
+        self._updates_queue.put_nowait(types.UpdatesTooLong())
+
+    async def wait_for_disconnect(self) -> None:
+        """Stop the monitor on queue saturation and recover through existing difference handling."""
+        overflow = asyncio.create_task(self._updates_queue.overflow.wait())
+        disconnected = self.disconnected
+        try:
+            await asyncio.wait((overflow,disconnected),return_when=asyncio.FIRST_COMPLETED)
+            if self._updates_queue.overflow.is_set():
+                self.inbox.failed = True
+                log("ingestion","queue_saturated",account=self.inbox.account)
+                self.inbox.gap()
+            elif disconnected.done():
+                await disconnected
+        finally:
+            overflow.cancel()
+            await asyncio.gather(overflow,return_exceptions=True)
 
     async def _handle_auto_reconnect(self) -> None:
         """Revalidate the human identity before requesting immediate difference recovery."""
@@ -366,6 +407,9 @@ class ReadClient(TelegramClient):
 class ProvisioningClient(ReadClient):
     """A private candidate client whose interactive authorization expires after one attempt."""
 
+    # Sign-in can succeed upstream even when local validation or publication fails.
+    authorization_possible = False
+
     async def authorize(self, phone: str) -> int:
         """Request a code for the operator's validated phone, optionally completing 2FA.
 
@@ -382,13 +426,19 @@ class ProvisioningClient(ReadClient):
         self._phone_digits = phone
         try:
             self._login_methods = (rpc.auth.SendCodeRequest,)
-            await self.send_code_request(phone=phone)
+            try:
+                await self.send_code_request(phone=phone)
+            except RuntimeError:
+                # Pinned Telethon raises RuntimeError on immediate SentCodeSuccess.
+                self.authorization_possible = True
+                raise
             self._login_methods = ()
             code = getpass.getpass("Login code: ")
             if not re.fullmatch(r"[0-9]+",code):
                 raise ValueError("invalid login code")
             try:
                 self._login_methods = (rpc.auth.SignInRequest,)
+                self.authorization_possible = True
                 await self.sign_in(phone=phone,code=code)
             except errors.SessionPasswordNeededError:
                 self._login_methods = ()

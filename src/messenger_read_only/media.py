@@ -8,21 +8,28 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from .config import Policy
+
 
 class MediaCache:
     """Coordinate cache misses and readers within the single service process."""
 
-    def __init__(self, root: Path, db: sqlite3.Connection, days: int, fetch):
+    def __init__(self, root: Path, db: sqlite3.Connection, days: int, fetch, policy: Policy = Policy()):
         """Bind private storage, access ledger, idle retention and async source fetcher.
 
         :param root: Private cache directory holding complete and partial files.
         :param db: Open SQLite connection owned by the caller; short transactions finish before network waits.
         :param days: Positive number of elapsed 24-hour periods until eviction.
         :param fetch: Async callback that writes one verified upstream attachment to the supplied open file.
+        :param policy: Global and account-specific cache-miss ceilings.
         """
         self.root, self.db, self.days, self.fetch = root, db, days, fetch
         self.users = {}
         self.locks = {}
+        # Take the account permit first so one busy account cannot reserve all global slots.
+        self.global_slots = asyncio.Semaphore(policy.downloads_global)
+        self.account_slots = {}
+        self.account_limit = policy.downloads_per_account
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         for partial in root.glob("mro-media-*.partial"):
             partial.unlink()
@@ -40,17 +47,19 @@ class MediaCache:
         try:
             async with self.locks.setdefault(identifier,asyncio.Lock()):
                 if not path.is_file():
-                    with tempfile.NamedTemporaryFile(dir=self.root,prefix="mro-media-",suffix=".partial",delete=False) as writer:
-                        tmp = Path(writer.name)
-                        try:
-                            await self.fetch(row, writer)
-                            writer.flush()
-                            os.fsync(writer.fileno())
-                            writer.close()
-                            tmp.replace(path)
-                        finally:
-                            writer.close()
-                            tmp.unlink(missing_ok=True)
+                    slots = self.account_slots.setdefault(row["account"],asyncio.Semaphore(self.account_limit))
+                    async with slots,self.global_slots:
+                        with tempfile.NamedTemporaryFile(dir=self.root,prefix="mro-media-",suffix=".partial",delete=False) as writer:
+                            tmp = Path(writer.name)
+                            try:
+                                await self.fetch(row, writer)
+                                writer.flush()
+                                os.fsync(writer.fileno())
+                                writer.close()
+                                tmp.replace(path)
+                            finally:
+                                writer.close()
+                                tmp.unlink(missing_ok=True)
                 with self.db:
                     self.db.execute("UPDATE media SET access=? WHERE id=?", (time.time(),identifier))
             with path.open("rb") as stream:

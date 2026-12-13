@@ -106,7 +106,7 @@ class Monitor:
             client.admit_updates()
             self.clients[account] = client
             self.state(account, "online")
-            await client.disconnected
+            await client.wait_for_disconnect()
             if client.unfinished_batch():
                 raise IngestionError("unfinished live batch")
         finally:
@@ -192,28 +192,54 @@ class Monitor:
             with self.db:
                 self.db.execute("UPDATE jobs SET scanned=1 WHERE id=?", (job["id"],))
 
-    async def history(self) -> None:
-        """Round-robin unfinished scans and respect account-specific flood waits."""
-        retries = {}
+    async def scan_account(self, account: str) -> None:
+        """Round-robin one account's jobs with bounded parallel pages and shared flood waits.
+
+        :param account: Local account label. Each round schedules each active job at most once.
+        """
+        limit = self.cfg.policy.scans_per_account if self.cfg else 1
         clock = asyncio.get_running_loop()
-        while True:
-            for job in self.db.execute("SELECT * FROM jobs WHERE scanned=0 AND failure IS NULL").fetchall():
-                account = job["account"]
-                if retries.get(account,0) > clock.time():
-                    continue
+        retry = 0.0
+
+        async def worker(jobs) -> None:
+            """Consume the shared iterator without yielding between selecting and claiming a page.
+
+            :param jobs: Snapshot iterator of unfinished jobs for this account.
+            """
+            nonlocal retry
+            for job in jobs:
+                if retry > clock.time():
+                    return
                 try:
                     await self.scan(job)
                 except errors.FloodWaitError as exc:
-                    retries[account] = clock.time() + max(1,exc.seconds)
-                except (OverflowError, struct.error):
+                    retry = max(retry,clock.time()+max(1,exc.seconds))
+                except (OverflowError,struct.error):
                     with self.db:
                         self.db.execute("UPDATE jobs SET failure='invalid_source' WHERE id=?", (job["id"],))
-                except (errors.ChannelPrivateError, errors.ChatAdminRequiredError, errors.PeerIdInvalidError):
+                except (errors.ChannelPrivateError,errors.ChatAdminRequiredError,errors.PeerIdInvalidError):
                     with self.db:
                         self.db.execute("UPDATE jobs SET failure='source_unavailable' WHERE id=?", (job["id"],))
-                except (ValueError, OSError, errors.RPCError):
-                    retries[account] = clock.time() + 30
-            await asyncio.sleep(1)
+                except (ValueError,OSError,errors.RPCError):
+                    retry = max(retry,clock.time()+30)
+
+        while True:
+            rows = self.db.execute("SELECT * FROM jobs WHERE account=? AND scanned=0 AND failure IS NULL ORDER BY rowid",(account,)).fetchall()
+            jobs = iter(rows)
+            async with asyncio.TaskGroup() as group:
+                for _ in range(min(limit,len(rows))):
+                    group.create_task(worker(jobs))
+            await asyncio.sleep(max(1,retry-clock.time()))
+
+    async def history(self) -> None:
+        """Give each account independent progress even during long waits on other accounts."""
+        async with asyncio.TaskGroup() as group:
+            workers = {}
+            while True:
+                for (account,) in self.db.execute("SELECT id FROM accounts"):
+                    if account not in workers:
+                        workers[account] = group.create_task(self.scan_account(account))
+                await asyncio.sleep(1)
 
     async def fetch(self, row: sqlite3.Row, file) -> None:
         """Fetch the exact media revision through its owning session into an open private file.

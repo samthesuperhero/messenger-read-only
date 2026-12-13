@@ -63,6 +63,10 @@ async def test_accounts_and_deletion_scope() -> None:
                 """Require all four handlers before starting catch-up."""
                 assert len(self.handlers) == 4
 
+            async def wait_for_disconnect(self):
+                """Wait for the synthetic transport lifetime to end."""
+                await self.disconnected
+
             async def disconnect(self):
                 """Release the lifetime future if shutdown has not already done so."""
                 if not self.disconnected.done():

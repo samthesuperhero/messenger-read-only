@@ -4,6 +4,7 @@ import configparser
 import os
 import re
 import stat
+from dataclasses import dataclass, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -76,6 +77,36 @@ def secret(path: Path) -> str:
     return value
 
 
+@dataclass(frozen=True)
+class Policy:
+    """Validated operating limits shared by service, operator CLI and fixtures."""
+
+    # Elapsed days to retain acknowledged bodies, finished jobs and settled event IDs.
+    payload_days: int = 7
+    job_days: int = 30
+    dedup_days: int = 90
+    # Simultaneous upstream file reads overall and per identity.
+    downloads_global: int = 8
+    downloads_per_account: int = 2
+    # Concurrent history pages per account and outstanding jobs per destination.
+    scans_per_account: int = 1
+    jobs_per_consumer: int = 100
+    # Parallel HTTP requests per destination and native queued batches per account.
+    callbacks_per_consumer: int = 4
+    updates_per_account: int = 2048
+    # Failed attempts before blocking and local retry ceiling in seconds.
+    block_after: int = 5
+    retry_max_seconds: int = 300
+
+    def __post_init__(self) -> None:
+        """Reject unsafe bounds and deduplication shorter than retained payloads."""
+        for field in fields(self):
+            if not 1 <= getattr(self,field.name) <= 2147483647:
+                raise ValueError("invalid operating limit")
+        if self.dedup_days < self.payload_days:
+            raise ValueError("deduplication must cover payload lifetime")
+
+
 class Settings:
     """Validated paths, network port, media retention and lazy account credentials."""
 
@@ -97,6 +128,11 @@ class Settings:
             """
             return os.getenv(f"MESSENGER_READ_ONLY_{section.upper()}__{key.upper()}", ini.get(section, key, fallback=fallback))
 
+        values = {}
+        for field in fields(Policy):
+            section = "retention" if field.name.endswith("_days") else "delivery" if field.name in ("block_after","retry_max_seconds") else "limits"
+            values[field.name] = int(setting(section,field.name,str(field.default)))
+        self.policy = Policy(**values)
         self.port = int(setting("server", "port", "8765"))
         self.days = int(setting("media", "cache_idle_days", "60"))
         self.state = Path(setting("storage", "state", "/var/lib/messenger-read-only"))

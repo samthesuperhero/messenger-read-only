@@ -346,6 +346,19 @@ def stage(release: Path, revision: str) -> None:
     atomic(release/"READY",b"complete\n",0o644)
 
 
+def migrate_state(exe: Path, manifest: dict, revision: str) -> None:
+    """Stop the old writer before introducing delivery settlement timestamps.
+
+    :param exe: Staged executable after validation of the configuration and unit.
+    :param manifest: Last successful installation record, empty on first installation.
+    :param revision: Target Git revision. Unchanged reruns keep the running service.
+    :raises subprocess.CalledProcessError: Stop or migration failed. Retry before activation.
+    """
+    if manifest and manifest.get("revision") != revision and UNIT.exists():
+        command(["/usr/bin/systemctl","stop",UNIT.name])
+    as_service([exe,"migrate"])
+
+
 def reconcile(action: str, revision: str) -> None:
     """Journal provisioning, prepare compatible schema, activate and verify before completion.
 
@@ -421,7 +434,7 @@ def reconcile(action: str, revision: str) -> None:
             atomic(backup_dir/"config.ini",original)
         atomic(cfg,candidate,0o640,user.pw_gid)
     staged_cfg.unlink()
-    as_service([exe,"migrate"])
+    migrate_state(exe,manifest,revision)
     checks(release,"preflight",journal)
     if unit_changed:
         atomic(UNIT,unit,0o644)

@@ -1,6 +1,6 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract 0.1.2.** These interfaces are implemented in release 0.1.2. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
+**Consumer contract 0.1.3.** These interfaces are implemented in release 0.1.3. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
 
 ## Connections and authorization
 
@@ -18,7 +18,11 @@ IDs are JSON strings, including numeric-looking IDs. Both IDs must identify a su
 
 The key must contain 1 to 255 characters. The JSON body limit is 16 KiB. A successful request returns HTTP 202 and a job reference, for example `{"job_id":"j1","state":"queued"}`. Persisting the job precedes acceptance. Resending the same key and arguments for that consumer returns the same job. Reusing the key with different arguments returns HTTP 409. The operator CLI submits the same job on behalf of a named consumer.
 
-Poll `GET /v1/backfills/j1` using the returned job ID. Expect HTTP 200 with `job_id`, `state` and integer `delivered_count`. States are `queued`, `running`, `completed` and `failed`. Completion means the scan finished and every queued result was acknowledged. An empty result set can complete successfully.
+A consumer may have 100 unsettled jobs by default. At capacity a new request returns HTTP 429 with error code `pending_job_limit`. Wait for work to settle before retrying. Matching idempotent retries still return the original job. The operator can tune this limit. A job and its key normally expire 30 days after scanning ends and all callbacks settle. After cleanup the status endpoint returns 404 and the same key can create a new job.
+
+Poll `GET /v1/backfills/j1` using the returned job ID. Expect HTTP 200 with `job_id`, `state` and integer `delivered_count`. States are `queued`, `running`, `blocked`, `completed` and `failed`. Completion means the scan finished and every queued result was acknowledged. An empty result set can complete successfully.
+
+A blocked job has pending callbacks needing attention and includes integer `blocked_count`. For example, `{"job_id":"j1","state":"blocked","delivered_count":20,"blocked_count":2}`. Continue accepting retries for this job. A corrected endpoint can recover without submitting a new job. Explicit operator abandonment counts as a failed delivery. Once the scan and remaining deliveries settle, a job with abandoned callbacks fails with error code `delivery_abandoned`. A scan failure takes precedence and already queued deliveries may continue. Only acknowledgments count toward `delivered_count`.
 
 ## Receive live and historical deliveries
 
@@ -80,6 +84,8 @@ Obtain the API credential and the independent callback credential from the opera
 
 Native payloads use an underscore field for object type, optional null fields, nested arrays and objects. Binary metadata uses base64. Native datetime values and the envelope observation time use Moscow time. Some native numeric identifiers can exceed the exact integer range of JavaScript Number. Use a lossless JSON reader when preserving those values. Store the envelope identity strings exactly. An edit supplies the observed current post object. Process a deletion by its three-part post identity. Service messages can carry an action instead of message text. Album members arrive as individual messages and may share a native grouping identifier.
 
-Normal callback success is any 2xx response. The sender waits up to 30 seconds per attempt and uses exponential retry delays capped at 256 seconds, honoring longer numeric Retry-After values. Credential rejection delays another attempt by at least 300 seconds. Redelivery uses the same event ID. Jobs survive restart. A permanently inaccessible source can yield a failed job with error code source_unavailable. A stored source that cannot be represented for a scan yields a failed job with error code `invalid_source`. Ask the operator to check the source registration before submitting a new request. A temporarily offline account can leave a job queued. HTTP callbacks can complete in a different order from upstream observations.
+Normal callback success is any 2xx response. The sender waits up to 30 seconds per attempt and uses exponential retry delays starting at one second, capped at 300 seconds by default. Credential rejection waits 300 seconds or the configured local cap if lower. A longer numeric Retry-After of up to nine digits overrides the local delay. An operator can request an immediate retry. Redelivery uses the same event ID. Jobs survive restart. A permanently inaccessible source can yield a failed job with error code source_unavailable. A stored source that cannot be represented for a scan yields a failed job with error code `invalid_source`. Ask the operator to check the source registration before submitting a new request. A temporarily offline account can leave a job queued. HTTP callbacks can complete in a different order from upstream observations.
+
+By default up to four distinct requests can be in flight for a consumer. Handle concurrent callbacks atomically by event ID. Redirects and client errors other than 408, 425 and 429 mark a delivery blocked immediately. Other failures mark it blocked after five unsuccessful attempts by default. Blocked deliveries continue retrying until acknowledged or explicitly abandoned. There is no automatic pending payload expiry. The sender retains settled event IDs for at least 90 days by default. Consumers should enforce their own durable deduplication horizon.
 
 The definition-only contract bundle includes an example event, machine-readable routing information and JSON Schemas. Pin the contract revision alongside the integration and accept additional envelope fields. [Event schema](../contract/event.schema.json) · [Backfill request](../contract/backfill.schema.json) · [Topology](../contract/topology.json) · [Example event](../contract/example-event.json)

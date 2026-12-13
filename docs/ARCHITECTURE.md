@@ -14,6 +14,12 @@ On startup and verified reconnect, request differences for the account and monit
 
 An account subscription identifies both the account and the monitored source. Each observed change is recorded transactionally with pending deliveries for the consumers subscribed to that source. Each destination acknowledges independently. Retrying an ambiguous delivery must reuse the same event identifier so a consumer can deduplicate. A slow consumer must not block ingestion or delivery to another consumer.
 
+Migration 0006 separates acknowledgment, retryable blocking and confirmed abandonment. The dispatcher owns one HTTP pool per consumer. Its event-indexed task set prevents duplicate in-flight attempts within the singleton service. Work remains pending during network I/O. The short result transaction records attempt and settlement times. Shutdown or an ambiguous failure can redeliver the same event. Jobs settle after scanning ends and no deliveries remain pending, regardless of whether the final callback or the scan finishes first. Writer-locked job admission checks idempotency before counting unsettled jobs.
+
+On startup and hourly the retention worker clears acknowledged bodies and later removes terminal jobs and expired deduplication records. It detaches settled event IDs when deleting the owning job. While a job is retained its rows remain countable. Pending deliveries, post identities, inbox batches and media references are outside cleanup. Expired pages become reusable within SQLite.
+
+History scans share a per-account flood wait and a bounded set of workers. Each job contributes at most one page per round. A saturated native queue signals the supervisor, inhibits session checkpoint persistence and triggers recovery through the previous verified position.
+
 Consumer API requests and operator CLI requests use the same backfill job model. The worker records progress and delivers available history to each consumer's configured backfill endpoint. Keep account credentials, session state and operator-only metadata outside the consumer envelope. Format envelope times using Europe/Moscow, in Russian day-month-year order and 24-hour time.
 
 Bind the inbound API only to IPv4 loopback. Authenticate each consumer independently and permit access only to its assigned subscriptions and jobs. The deployment owns no public ingress, proxy or TLS termination. External access requires a later deployment and authorization review.
@@ -22,7 +28,7 @@ The service must become ready with an initialized database and zero accounts. Em
 
 ## Attachment cache
 
-Store version-specific attachment identity and its account/source/post association in SQLite when recording the event. The live and backfill pipelines enqueue metadata only. On an authorized cache miss, resolve the attachment through the owning account, refresh a stale upstream file reference if needed and verify the media identity before downloading. Coalesce concurrent misses for the same attachment. Stream to a private temporary file on the cache filesystem and publish it by atomic rename after a complete transfer. Readers must never open partial bytes.
+Store version-specific attachment identity and its account/source/post association in SQLite when recording the event. The live and backfill pipelines enqueue metadata only. On an authorized cache miss, resolve the attachment through the owning account, refresh a stale upstream file reference if needed and verify the media identity before downloading. Coalesce concurrent misses for the same attachment. Stream to a private temporary file on the cache filesystem and publish it by atomic rename after a complete transfer. Readers must never open partial bytes. Cache misses take an account permit followed by a global permit before opening a temporary file. Warm hits and coalesced readers do not consume upstream capacity.
 
 Use a service-owned directory at `/var/cache/messenger-read-only/attachments/` with mode 0700 and files with mode 0600. Generate internal filenames from service-assigned keys. Keep the cache independent of account sessions and durable subscription state. Reconcile orphan temporary files and missing cache entries after restart.
 

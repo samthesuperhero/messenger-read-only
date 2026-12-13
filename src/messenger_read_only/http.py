@@ -12,8 +12,8 @@ import aiohttp
 from aiohttp import web
 from telethon import errors
 
-from .config import secret
-from .events import job_status, request_job
+from .config import Policy, secret
+from .events import JobLimit, job_status, request_job
 from .media import MediaCache
 from .upstream import PolicyDenied
 
@@ -31,11 +31,12 @@ def problem(status: int, code: str) -> web.Response:
     return web.json_response({"error":{"code":code,"message":code.replace("_"," ")}},status=status)
 
 
-def application(db: sqlite3.Connection, cache: MediaCache) -> web.Application:
+def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Policy()) -> web.Application:
     """Construct a loopback app with per-request identity and subscription checks.
 
     :param db: Event-loop-owned durable state.
     :param cache: Shared manager of scoped byte downloads.
+    :param policy: Shared admission limits for history requests.
     :returns: Unbound application; caller owns runner lifecycle.
     """
     @web.middleware
@@ -62,6 +63,8 @@ def application(db: sqlite3.Connection, cache: MediaCache) -> web.Application:
             return problem(404,"not_found")
         except FileExistsError:
             return problem(409,"idempotency_conflict")
+        except JobLimit:
+            return problem(429,"pending_job_limit")
         except (ValueError, TypeError):
             return problem(400,"invalid_request")
         except sqlite3.Error:
@@ -90,7 +93,7 @@ def application(db: sqlite3.Connection, cache: MediaCache) -> web.Application:
             return problem(400,"invalid_request")
         if type(data["depth_days"]) is not int or not 1 <= data["depth_days"] <= 3652058:
             return problem(400,"invalid_depth")
-        job = request_job(db,request[CONSUMER],data["account_id"],data["source_id"],data["depth_days"],request.headers.get("Idempotency-Key",""))
+        job = request_job(db,request[CONSUMER],data["account_id"],data["source_id"],data["depth_days"],request.headers.get("Idempotency-Key",""),policy)
         return web.json_response(job_status(db,request[CONSUMER],job),status=202)
 
     async def progress(request: web.Request) -> web.Response:
@@ -140,47 +143,75 @@ def application(db: sqlite3.Connection, cache: MediaCache) -> web.Application:
     return app
 
 
-async def deliver(db: sqlite3.Connection, consumer: str) -> None:
-    """Retry unacknowledged webhook work independently for one consumer.
+async def attempt(db: sqlite3.Connection, client: aiohttp.ClientSession, row: sqlite3.Row, policy: Policy) -> None:
+    """Attempt one callback and persist only the sanitized result after network I/O.
+
+    :param db: Event-loop-owned connection without an active transaction.
+    :param client: Destination-specific HTTP pool.
+    :param row: Work snapshot including credentials path and stable body.
+    :param policy: Blocking threshold and local retry ceiling in seconds.
+    """
+    delay = min(policy.retry_max_seconds,2 ** min(row["attempts"],31))
+    success = permanent = False
+    reason = "transport_unavailable"
+    try:
+        headers = {"Authorization":"Bearer "+secret(Path(row["secret_path"])),"Content-Type":"application/json"}
+        async with client.post(row["history"] if row["job"] else row["live"],data=row["body"].encode(),headers=headers,allow_redirects=False) as result:
+            success = 200 <= result.status < 300
+            permanent = 300 <= result.status < 500 and result.status not in (408,425,429)
+            reason = f"http_{result.status}"
+            if result.status in (401,403):
+                delay = min(300,policy.retry_max_seconds)
+            after = result.headers.get("Retry-After","")
+            if after.isdecimal() and len(after) < 10:
+                delay = max(delay,int(after))
+    except (OSError,aiohttp.ClientError,ValueError):
+        pass
+    now = time.time()
+    blocked = not success and (permanent or bool(row["blocked"]) or row["attempts"]+1 >= policy.block_after)
+    with db:
+        db.execute("""UPDATE deliveries SET done=?,attempts=attempts+1,due=?,last_error=?,attempted_at=?,settled_at=?,blocked=?
+                      WHERE event=? AND consumer=? AND done=0 AND abandoned=0""",
+                   (success,now+delay,None if success else reason,now,now if success else None,blocked,row["event"],row["consumer"]))
+
+
+async def deliver(db: sqlite3.Connection, consumer: str, policy: Policy = Policy()) -> None:
+    """Schedule independent retries with at most one active request per event and consumer.
 
     :param db: Shared backend connection. Transactions never span network I/O.
     :param consumer: Registered destination. Re-read current credentials on each attempt.
+    :param policy: Concurrency and retry settings for this destination.
     """
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30,connect=5,sock_read=20),cookie_jar=aiohttp.DummyCookieJar()) as client:
+    limit = policy.callbacks_per_consumer
+    active = {}
+    timeout = aiohttp.ClientTimeout(total=30,connect=5,sock_read=20)
+    async with aiohttp.ClientSession(timeout=timeout,cookie_jar=aiohttp.DummyCookieJar()) as client, asyncio.TaskGroup() as group:
         while True:
-            row = db.execute("SELECT d.*,c.live,c.history,c.secret_path FROM deliveries d JOIN consumers c ON c.id=d.consumer WHERE d.consumer=? AND done=0 AND due<=? ORDER BY d.rowid LIMIT 1", (consumer,time.time())).fetchone()
-            if not row:
+            active = {event:task for event,task in active.items() if not task.done()}
+            if len(active) < limit:
+                rows = db.execute("""SELECT d.*,c.live,c.history,c.secret_path FROM deliveries d JOIN consumers c ON c.id=d.consumer
+                                     WHERE d.consumer=? AND done=0 AND abandoned=0 AND due<=?
+                                     ORDER BY due,d.rowid LIMIT ?""",(consumer,time.time(),limit)).fetchall()
+                for row in rows:
+                    if row["event"] not in active:
+                        active[row["event"]] = group.create_task(attempt(db,client,row,policy))
+            if active:
+                await asyncio.wait(active.values(),timeout=0.5 if len(active)<limit else None,return_when=asyncio.FIRST_COMPLETED)
+            else:
                 await asyncio.sleep(0.5)
-                continue
-            delay = min(300,2 ** min(row["attempts"],8))
-            ok = False
-            reason = "transport_unavailable"
-            try:
-                headers = {"Authorization":"Bearer " + secret(Path(row["secret_path"])),"Content-Type":"application/json"}
-                async with client.post(row["history"] if row["job"] else row["live"],data=row["body"].encode(),headers=headers,allow_redirects=False) as result:
-                    ok = 200 <= result.status < 300
-                    reason = f"http_{result.status}"
-                    after = result.headers.get("Retry-After","")
-                    if after.isdecimal() and len(after) < 10:
-                        delay = max(delay,int(after))
-                    if result.status in (401,403):
-                        delay = max(delay,300)
-            except (OSError, aiohttp.ClientError, ValueError):
-                pass
-            with db:
-                db.execute("UPDATE deliveries SET done=?,attempts=attempts+1,due=?,last_error=? WHERE event=? AND consumer=?", (ok,time.time()+delay,None if ok else reason,row["event"],consumer))
 
 
-async def dispatch(db: sqlite3.Connection) -> None:
+async def dispatch(db: sqlite3.Connection, policy: Policy = Policy()) -> None:
     """Start one isolated callback session per registered consumer and cancel all on shutdown.
 
-    :param db: Open SQLite connection owned by the caller; short transactions finish before network waits.
+    :param db: Open SQLite connection owned by the caller.
+    :param policy: Validated concurrency and retry configuration.
     """
     async with asyncio.TaskGroup() as group:
         workers = {}
         while True:
             for (consumer,) in db.execute("SELECT id FROM consumers"):
                 if consumer not in workers:
-                    workers[consumer] = group.create_task(deliver(db,consumer))
+                    workers[consumer] = group.create_task(deliver(db,consumer,policy))
             await asyncio.sleep(1)
 

@@ -13,7 +13,7 @@ from telethon.network.mtprotosender import MTProtoSender
 from telethon.sessions import SQLiteSession
 
 from messenger_read_only.cli import report
-from messenger_read_only.config import Settings
+from messenger_read_only.config import Policy, Settings
 from messenger_read_only.db import connect, migrate
 from messenger_read_only.ingestion import IngestionError
 from messenger_read_only.monitor import Monitor
@@ -123,6 +123,26 @@ async def online(monitor):
                 await task
             except asyncio.CancelledError:
                 pass
+
+
+@pytest.mark.asyncio
+async def test_queue_saturation(deployment):
+    """Verify saturation freezes the durable checkpoint and the next login requests recovery.
+
+    :param deployment: Account with a known initial session checkpoint.
+    """
+    deployment.cfg.policy = Policy(updates_per_account=1)
+    with pytest.raises(IngestionError):
+        async with online(deployment) as (client,_):
+            queue = client._sender._updates_queue
+            assert queue is client._updates_queue
+            for i in (11,12,13):
+                queue.put_nowait(types.UpdateShortMessage(i,10,"sample",i,1,state(i).date))
+            assert queue.qsize() == 1 and queue.overflow.is_set()
+            await asyncio.wait_for(client.disconnected,2)
+    assert report(deployment.db)["accounts"][0]["last_possible_gap"]
+    async with online(deployment) as (client,_):
+        assert client._message_box.session_state()[0]["pts"] == 10
 
 
 @pytest.mark.asyncio

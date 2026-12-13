@@ -14,6 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from telethon import types
 
+from messenger_read_only.config import Policy
 from messenger_read_only.db import connect, migrate
 from messenger_read_only.events import enqueue, request_job
 from messenger_read_only.http import application, deliver
@@ -152,8 +153,9 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 task.cancel()
                 await asyncio.gather(task,return_exceptions=True)
-        self.assertEqual([path for path,_ in received],["/history","/live","/live","/live"])
-        self.assertEqual(received[0][1]["payload"]["message"],"fixture")
+        self.assertCountEqual([(path,body["kind"]) for path,body in received],
+                              [("/history","post.snapshot"),("/live","post.created"),("/live","post.edited"),("/live","post.deleted")])
+        self.assertEqual(next(body for path,body in received if path=="/history")["payload"]["message"],"fixture")
         res = await self.client.get("/v1/backfills/"+job,headers=headers)
         self.assertEqual(await res.json(),{"job_id":job,"state":"completed","delivered_count":1})
 
@@ -206,7 +208,7 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
                 enqueue(self.db,"a","10",5,"post.edited",edited)
                 enqueue(self.db,"a","10",5,"post.deleted")
                 enqueue(self.db,"a","10",5,"post.snapshot",original,job,"alice")
-            worker = asyncio.create_task(deliver(self.db,"alice"))
+            worker = asyncio.create_task(deliver(self.db,"alice",Policy(callbacks_per_consumer=1)))
             try:
                 async with asyncio.timeout(6):
                     while self.db.execute("SELECT count(*) FROM deliveries WHERE done=0").fetchone()[0]:

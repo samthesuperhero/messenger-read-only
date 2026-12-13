@@ -18,6 +18,7 @@ from pathlib import Path
 from .config import Settings, callback, label, secret, source_id, stamp
 from .db import connect, migrate
 from .events import job_status, request_job
+from .maintenance import failures, resolve, storage
 
 
 def parser() -> argparse.ArgumentParser:
@@ -27,6 +28,15 @@ def parser() -> argparse.ArgumentParser:
     subs = cli.add_subparsers(dest="action",required=True)
     for name in ("serve","status","config-check","migrate"):
         subs.add_parser(name)
+    for name in ("delivery-list","delivery-retry","delivery-abandon"):
+        action = subs.add_parser(name,help="inspect or resolve failed callbacks for one consumer")
+        action.add_argument("consumer",type=label)
+        if name == "delivery-list":
+            action.add_argument("--after",default="",help="exclusive event ID cursor")
+        else:
+            action.add_argument("event",help="exact failed event ID")
+            if name == "delivery-abandon":
+                action.add_argument("--confirm",action="store_true",required=True,help="permanently discard this delivery with the service stopped")
     register = subs.add_parser("account-add",help="interactively authorize an existing user account")
     register.add_argument("account",type=label)
     register.add_argument("--reauthorize",action="store_true",help="explicitly replace an existing registration after identity verification")
@@ -91,10 +101,13 @@ async def login(cfg: Settings, db: sqlite3.Connection, account: str, dialogs: bo
     generation = uuid.uuid4().hex
     path = cfg.session(account,generation)
     path.parent.mkdir(mode=0o700,parents=True,exist_ok=False)
+    client = None
+    authorized = False
     try:
         client = ProvisioningClient(cfg,path,expected)
         try:
             user_id = await client.authorize(phone)
+            authorized = True
         finally:
             await client.disconnect()
         if not path.is_file() or not path.stat().st_size:
@@ -107,6 +120,12 @@ async def login(cfg: Settings, db: sqlite3.Connection, account: str, dialogs: bo
                     raise PermissionError("registration changed")
             else:
                 db.execute("INSERT INTO accounts(id,identity,session_generation) VALUES (?,?,?)",(account,user_id,generation))
+    except BaseException:
+        if authorized or getattr(client,"authorization_possible",False):
+            print("WARNING: An upstream authorization may exist despite registration failure. "
+                  "Check local status and review active sessions in the official client. "
+                  "Revoke only unintended sessions manually. Local cleanup does not log out.",file=sys.stderr)
+        raise
     finally:
         # Re-read after ambiguous commit failures. Never erase a published session.
         if not db.execute("SELECT 1 FROM accounts WHERE id=? AND session_generation=?",(account,generation)).fetchone():
@@ -135,8 +154,11 @@ def report(db: sqlite3.Connection) -> dict:
             "consumers":[row[0] for row in db.execute("SELECT id FROM consumers ORDER BY id")],
             "routes":[dict(row) for row in db.execute("SELECT * FROM routes ORDER BY consumer,account,source")],
             "jobs":[job_status(db,*row) for row in db.execute("SELECT consumer,id FROM jobs")],
-            "pending_deliveries":db.execute("SELECT count(*) FROM deliveries WHERE done=0").fetchone()[0],
-            "delivery_errors":[dict(row) for row in db.execute("SELECT consumer,last_error,count(*) AS pending FROM deliveries WHERE done=0 AND last_error IS NOT NULL GROUP BY consumer,last_error")],
+            "storage":storage(db),
+            "pending_deliveries":db.execute("SELECT count(*) FROM deliveries WHERE done=0 AND abandoned=0").fetchone()[0],
+            "blocked_deliveries":db.execute("SELECT count(*) FROM deliveries WHERE blocked=1").fetchone()[0],
+            "abandoned_deliveries":db.execute("SELECT count(*) FROM deliveries WHERE abandoned=1").fetchone()[0],
+            "delivery_errors":[dict(row) for row in db.execute("SELECT consumer,last_error,count(*) AS pending,sum(blocked) AS blocked,max(attempts) AS max_attempts FROM deliveries WHERE done=0 AND abandoned=0 AND last_error IS NOT NULL GROUP BY consumer,last_error")],
         }
 
 
@@ -171,6 +193,16 @@ def run(args: argparse.Namespace) -> None:
                         raise ValueError("authorization or dialog access failed") from exc
         elif args.action == "status":
             print(json.dumps(report(db),ensure_ascii=False,indent=2))
+        elif args.action == "delivery-list":
+            print(json.dumps(failures(db,args.consumer,args.after),indent=2))
+        elif args.action == "delivery-retry":
+            resolve(db,args.consumer,args.event,False)
+            print("retry scheduled")
+        elif args.action == "delivery-abandon" and args.confirm:
+            from .locks import exclusive
+            with exclusive(cfg.state/"service.lock"):
+                resolve(db,args.consumer,args.event,True)
+            print("delivery abandoned")
         elif args.action == "source-add":
             with db:
                 db.execute("INSERT INTO sources VALUES (?,?,?) ON CONFLICT(account,source) DO UPDATE SET label=excluded.label", (args.account,str(args.source),args.name))
@@ -185,7 +217,7 @@ def run(args: argparse.Namespace) -> None:
             with db:
                 db.execute("INSERT OR IGNORE INTO routes VALUES (?,?,?)", (args.consumer,args.account,str(args.source)))
         elif args.action == "backfill":
-            print(request_job(db,args.consumer,args.account,str(args.source),args.days,args.key or uuid.uuid4().hex))
+            print(request_job(db,args.consumer,args.account,str(args.source),args.days,args.key or uuid.uuid4().hex,cfg.policy))
 
 
 def main() -> int:

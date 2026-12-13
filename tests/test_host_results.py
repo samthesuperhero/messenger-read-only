@@ -43,6 +43,26 @@ class HostResultTests(unittest.TestCase):
             self.lifecycle.checks(Path("fixture"),"preflight",self.journal)
         return stream.getvalue()
 
+    def test_upgrade_stops_old_writer(self) -> None:
+        """Require successful stop before migration and avoid downtime for unchanged reruns."""
+        lifecycle = self.lifecycle
+        lifecycle.UNIT = lifecycle.LIFE/"fixture.service"
+        lifecycle.UNIT.touch()
+        lifecycle.command = Mock(side_effect=OSError("stop failed"))
+        lifecycle.as_service = Mock()
+        exe = Path("fixture")
+        with self.assertRaises(OSError):
+            lifecycle.migrate_state(exe,{"revision":"old"},"new")
+        lifecycle.as_service.assert_not_called()
+        lifecycle.command.side_effect = None
+        lifecycle.migrate_state(exe,{"revision":"old"},"new")
+        lifecycle.command.assert_called_with(["/usr/bin/systemctl","stop","fixture.service"])
+        lifecycle.as_service.assert_called_once_with([exe,"migrate"])
+        lifecycle.command.reset_mock()
+        lifecycle.migrate_state(exe,{"revision":"new"},"new")
+        lifecycle.migrate_state(exe,{},"new")
+        lifecycle.command.assert_not_called()
+
     def test_missing_rpm_is_named(self) -> None:
         """Keep package-specific RPM diagnostics visible when the batch query fails."""
         self.lifecycle.command = Mock(side_effect=[
