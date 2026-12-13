@@ -25,6 +25,18 @@ def stamp(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, MOSCOW).strftime("%d.%m.%Y %H:%M:%S")
 
 
+def source_id(value: str) -> int:
+    """Validate a canonical, nonzero signed 64-bit source from dialog discovery.
+
+    :param value: ASCII decimal CLI argument or previously stored source.
+    :returns: Integer safe for native entity resolution.
+    :raises ValueError: Malformed, zero or out-of-range input.
+    """
+    if not re.fullmatch(r"-?[1-9][0-9]{0,18}",value) or not -(2**63) <= int(value) < 2**63:
+        raise ValueError("invalid source ID")
+    return int(value)
+
+
 def label(value: str) -> str:
     """Validate an operator-defined opaque ID before it can form a path or SQL key.
 

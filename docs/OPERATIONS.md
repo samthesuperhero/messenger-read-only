@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.1 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.2 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -12,7 +12,7 @@ The operator chooses the physical checkout path. A release directory name is the
 | /opt/messenger-read-only/releases and /opt/messenger-read-only/current | root:root, directories 0755, release data 0644, executables 0755 | Stage immutable release per revision, including venv and host-tests, then switch current atomically. Retain the previous release for recovery. |
 | /etc/messenger-read-only/config.ini | root:messenger-read-only, parent 0750, file 0640 | Validate candidate configuration before activation. Store nonsecret settings and secret references. |
 | /etc/messenger-read-only/secrets | root:messenger-read-only, directories 0750, files 0640 | Protect telegram-api-hash.secret and per-consumer API and callback credentials. Use separate per-consumer directories and credentials for each direction. Preserve bytes on update. |
-| /var/lib/messenger-read-only/state.sqlite3 | Service account, parent 0750, database and SQLite sidecars 0600 | Durable application state. Back up consistently with SQLite backup facilities. Verify migration ledger and recovery before activating consumers of the schema. |
+| /var/lib/messenger-read-only/state.sqlite3 | Service account, parent 0750, database and SQLite sidecars 0600 | Durable application state including temporary native inbox payloads. Protect as message content. Back up consistently with SQLite backup facilities. Verify migration ledger and recovery before activating consumers of the schema. |
 | /var/lib/messenger-read-only/sessions | Service account, directories 0700, files 0600 | Each account owns a separate subdirectory with telegram-user.session and SQLite sidecars directly for legacy sessions or under a 32-digit lowercase hexadecimal generation directory. Exclude from ordinary backups. |
 | /var/cache/messenger-read-only/attachments | Service account, private directories 0700, files 0600 | Create at provisioning, lazily populate on authorized GET. The startup and hourly sweep erases expired bytes. Keep disposable cache out of durable backups. |
 | /run/messenger-read-only | Service account, 0750 | systemd RuntimeDirectory for ephemeral runtime state. |
@@ -58,8 +58,18 @@ The Linux lifecycle queries the installed RPM owners of its required tools and t
 
 Account status includes the last successful connection and last observed live event, formatted in Moscow time. A separate service heartbeat is updated at ten-second intervals and cleared on clean shutdown. Read these alongside the unit state after an unclean exit.
 
-## Upgrade to 0.1.1
+## Ingestion recovery
 
-Before updating, preserve a consistent protected snapshot of the database and corresponding sessions with all writers stopped. Run `./update --verbose` as root in the clean tracking checkout. It fetches and fast-forwards the checkout. Verify readiness and CLI status as in the README. Migration 0004 preserves registered legacy paths. To roll back to 0.1.0 restore its matching pre-upgrade database and sessions while stopped. The old binary rejects migration 0004.
+Use the operator CLI `status` and the service journal together. The HTTP readiness check does not certify every account’s ingestion. The following fields are per account.
+
+- `ingestion_failed` means a batch failed. The supervisor normally reconnects after 15 seconds. Inspect disk space, SQLite availability and sanitized journal events. A storage failure can prevent status updates, so check for `state_write_failed` as well.
+- `pending_updates` counts staged entries, including any already dispatched within an incomplete batch. A persistent count after restoring storage can indicate a reproducible payload failure. Preserve the database and matching sessions for diagnosis. Do not delete inbox rows or advance session positions manually.
+- `last_possible_gap` records the most recent detected staging failure, unavailable known channel hash or truncated difference in Moscow time. It remains visible after recovery. Inspect affected sources and consider a backfill for the period. Missing historical revisions and deletions may be irrecoverable.
+
+The CLI accepts canonical nonzero signed 64-bit decimal source IDs. Copy the value from `account-dialogs`. A job with `invalid_source` is terminal. Correct the registration and submit a new job with a fresh idempotency key.
+
+## Upgrade to 0.1.2
+
+Before updating, preserve a consistent protected snapshot of the database and corresponding sessions with all writers stopped. Run `./update --verbose` as root in the clean tracking checkout. It fetches and fast-forwards the checkout. Verify readiness and CLI status as in the README. Migration 0004 preserves registered legacy paths. Migration 0005 adds inbox rows and gap reporting to the same database. Previous releases reject newer migration ledgers. Rollback requires the matching protected pre-upgrade snapshot and sessions while stopped. Preserve any newer pending work separately before restoring.
 
 Treat every session generation as a credential. A crash or cleanup error can leave unpublished directories. Successful replacement retains prior files. With all writers stopped, compare account IDs and session_generation in the accounts table against the session tree. Preserve the active directory or legacy file and sidecars for each row. Have the owner review obsolete authorizations separately before retiring inactive files. Local deletion does not revoke access remotely.

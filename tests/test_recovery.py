@@ -1,0 +1,289 @@
+"""Drive pinned client connection, ordered updates, catch-up and photo downloads without network I/O."""
+
+import asyncio
+import io
+from contextlib import asynccontextmanager, closing
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from telethon import functions as rpc, types
+from telethon._updates.session import Entity, EntityType
+from telethon.network.mtprotosender import MTProtoSender
+from telethon.sessions import SQLiteSession
+
+from messenger_read_only.cli import report
+from messenger_read_only.config import Settings
+from messenger_read_only.db import connect, migrate
+from messenger_read_only.ingestion import IngestionError
+from messenger_read_only.monitor import Monitor
+from messenger_read_only.upstream import ReadClient
+
+
+@pytest.fixture
+def deployment(tmp_path):
+    """Supply a registered account, an initial checkpoint and a private subscription.
+
+    :param tmp_path: Disposable test storage.
+    :yields: Monitor and app database with one destination.
+    """
+    secret = tmp_path/"hash.secret"
+    secret.write_text("synthetic")
+    secret.chmod(0o600)
+    ini = tmp_path/"test.ini"
+    ini.write_text(f"[storage]\nstate={tmp_path/'state'}\ncache={tmp_path/'cache'}\n[account]\napi_id=1\napi_hash_file={secret}\n")
+    cfg = Settings(ini)
+    path = cfg.session("a")
+    path.parent.mkdir(parents=True)
+    with closing(SQLiteSession(str(path))) as session:
+        session.set_update_state(0,state(10))
+        session.save()
+    with closing(connect(tmp_path/"app.db")) as db:
+        migrate(db)
+        with db:
+            db.execute("INSERT INTO accounts(id,identity) VALUES ('a',42)")
+            db.execute("INSERT INTO consumers VALUES ('c','fake','live','history','secret')")
+            db.execute("INSERT INTO sources VALUES ('a','10','sample')")
+            db.execute("INSERT INTO routes VALUES ('c','a','10')")
+        yield Monitor(cfg,db)
+
+
+def state(pts):
+    """Construct a synthetic account state.
+
+    :param pts: Highest received persistent timestamp.
+    :returns: Native checkpoint with no secret chat activity.
+    """
+    return types.updates.State(pts,0,datetime.now(timezone.utc),0,0)
+
+
+def post(number, text="fixture"):
+    """Build a real serializable message from a monitored private dialog.
+
+    :param number: Post ID.
+    :param text: Synthetic message body.
+    :returns: Native message instance.
+    """
+    return types.Message(id=number,peer_id=types.PeerUser(10),date=state(1).date,message=text)
+
+
+@asynccontextmanager
+async def online(monitor):
+    """Use the real update loop and replace only the socket and request responses.
+
+    :param monitor: Isolated account supervisor.
+    :yields: Verified live client and response queue for subsequent recovery attempts.
+    """
+    replies = [types.updates.DifferenceEmpty(state(10).date,0)]
+
+    async def open_socket(sender,connection):
+        """Open a local sender lifetime without establishing a network connection.
+
+        :param sender: Pinned primary sender.
+        :param connection: Unused network adapter.
+        :returns: True to run normal client initialization.
+        """
+        sender._connection = AsyncMock()
+        sender._user_connected = True
+        sender._MTProtoSender__disconnected = asyncio.get_running_loop().create_future()
+        return True
+
+    async def respond(sender,request,ordered=False):
+        """Serve identity, handshake and test-controlled difference results only.
+
+        :param sender: Pinned sender after the application's policy check.
+        :param request: Native request to inspect.
+        :param ordered: Unused ordering flag.
+        :returns: Simulated native result.
+        """
+        if type(request) is rpc.InvokeWithLayerRequest:
+            return None
+        if type(request) is rpc.users.GetUsersRequest:
+            return [types.User(id=42,access_hash=100,bot=False,is_self=True)]
+        if type(request) in (rpc.updates.GetDifferenceRequest,rpc.updates.GetChannelDifferenceRequest):
+            return replies.pop(0)
+        raise AssertionError(type(request))
+
+    with patch.object(MTProtoSender,"connect",open_socket),patch.object(MTProtoSender,"send",respond):
+        task = asyncio.create_task(monitor.account("a"))
+        try:
+            async with asyncio.timeout(3):
+                while replies:
+                    if task.done():
+                        await task
+                        pytest.fail("account disconnected before startup catch-up")
+                    await asyncio.sleep(0)
+            yield monitor.clients["a"],replies
+        finally:
+            if not task.done() and ("a" not in monitor.clients or monitor.clients["a"].disconnected.done()):
+                await asyncio.wait_for(task,3)
+            elif not task.done():
+                task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+
+@pytest.mark.asyncio
+async def test_failed_batch_restart(deployment):
+    """Fail the second fan-out write, then replay the entire batch and deduplicate the first.
+
+    :param deployment: Isolated account with checkpoint 10.
+    """
+    db = deployment.db
+    db.execute("""CREATE TRIGGER fail_write BEFORE INSERT ON deliveries
+                  WHEN json_extract(NEW.body,'$.post_id')='12'
+                  BEGIN SELECT RAISE(ABORT,'synthetic storage failure'); END""")
+    with pytest.raises(IngestionError):
+        async with online(deployment) as (client,_):
+            await client._updates_queue.put(types.Updates(
+                [types.UpdateNewMessage(post(i),i,1) for i in (11,12,13)],[],[],state(13).date,0))
+            await asyncio.wait_for(client.disconnected,3)
+            assert client._message_box.session_state()[0]["pts"] == 13
+            await client._save_states_and_entities()
+    assert report(db)["accounts"][0]["pending_updates"] == 3
+    assert db.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 1
+    with closing(SQLiteSession(str(deployment.cfg.session("a")))) as session:
+        assert session.get_update_state(0).pts == 10
+    db.execute("DROP TRIGGER fail_write")
+    with closing(connect(db.execute("PRAGMA database_list").fetchone()[2])) as reopened:
+        async with online(Monitor(deployment.cfg,reopened)):
+            assert report(reopened)["accounts"][0]["pending_updates"] == 0
+            assert [r[0] for r in reopened.execute("SELECT json_extract(body,'$.post_id') FROM deliveries ORDER BY rowid")] == ["11","12","13"]
+
+
+@pytest.mark.asyncio
+async def test_stage_failure_then_recover(deployment):
+    """Force staging rollback and recover from the unchanged account checkpoint.
+
+    :param deployment: Isolated supervisor and private state.
+    """
+    db = deployment.db
+    db.execute("""CREATE TRIGGER refuse_inbox BEFORE INSERT ON inbox
+                  BEGIN SELECT RAISE(ABORT,'temporary outage'); END""")
+    with pytest.raises(IngestionError):
+        async with online(deployment) as (client,_):
+            await client._updates_queue.put(types.UpdateShortMessage(11,10,"test",11,1,state(11).date))
+            await asyncio.wait_for(client.disconnected,2)
+    assert report(db)["accounts"][0]["last_possible_gap"]
+    assert not db.execute("SELECT 1 FROM inbox").fetchone()
+    db.execute("DROP TRIGGER refuse_inbox")
+    async with online(deployment) as (client,replies):
+        assert client._message_box.session_state()[0]["pts"] == 10
+        service = types.MessageService(id=12,peer_id=types.PeerUser(10),date=state(12).date,action=types.MessageActionPinMessage())
+        ignored = types.Message(id=13,peer_id=types.PeerUser(99),date=state(13).date,message="unmonitored")
+        replies.append(types.updates.Difference([post(11),service,ignored],[],[],[],[],state(13)))
+        await client._handle_auto_reconnect()
+        async with asyncio.timeout(2):
+            while replies:
+                await asyncio.sleep(0)
+        assert [r[0] for r in db.execute("SELECT post FROM posts ORDER BY post")] == [11,12]
+
+
+@pytest.mark.asyncio
+async def test_ingestion_health(deployment):
+    """Report a failed ingest before the supervisor's reconnect delay.
+
+    :param deployment: Isolated account registration.
+    """
+    with patch.object(deployment,"account",side_effect=IngestionError("synthetic")):
+        worker = asyncio.create_task(deployment.supervise("a"))
+        try:
+            await asyncio.sleep(0)
+            assert report(deployment.db)["accounts"][0]["state"] == "ingestion_failed"
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker,return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_reconnect_difference(deployment):
+    """Recover creations, edits and deletions without another live socket update.
+
+    :param deployment: Registered account starting at pts 10.
+    """
+    async with online(deployment) as (client,replies):
+        replies.append(types.updates.Difference([post(11)],[],[
+            types.UpdateEditMessage(post(11,"changed"),12,1),
+            types.UpdateDeleteMessages([11],13,1)],[],[],state(13)))
+        await client._handle_auto_reconnect()
+        async with asyncio.timeout(2):
+            while replies:
+                await asyncio.sleep(0)
+        assert [r[0] for r in deployment.db.execute("SELECT json_extract(body,'$.kind') FROM deliveries ORDER BY rowid")] == ["post.created","post.edited","post.deleted"]
+        await client._save_states_and_entities()
+        assert client.session.get_update_state(0).pts == 13
+        replies.append(types.updates.DifferenceTooLong(99))
+        await client._handle_auto_reconnect()
+        async with asyncio.timeout(2):
+            while replies:
+                await asyncio.sleep(0)
+        assert report(deployment.db)["accounts"][0]["last_possible_gap"]
+
+
+@pytest.mark.asyncio
+async def test_channel_recovery(deployment):
+    """Trigger channel and account differences immediately on a verified reconnect.
+
+    :param deployment: Account with an additional channel route.
+    """
+    with deployment.db as db:
+        db.execute("INSERT INTO sources VALUES ('a','-1000000000007','channel')")
+        db.execute("INSERT INTO routes VALUES ('c','a','-1000000000007')")
+    async with online(deployment) as (client,replies):
+        client._message_box.try_set_channel_state(7,15)
+        client._mb_entity_cache.put(Entity(EntityType.CHANNEL,7,123))
+        msg = types.Message(id=16,peer_id=types.PeerChannel(7),date=state(1).date,message="channel")
+        replies.extend([types.updates.DifferenceEmpty(state(10).date,0),
+                        types.updates.ChannelDifference(17,[msg],[types.UpdateDeleteChannelMessages(7,[16],17,1)],[],[],final=True)])
+        await client._handle_auto_reconnect()
+        async with asyncio.timeout(2):
+            while replies:
+                await asyncio.sleep(0)
+        assert [row[0] for row in db.execute("SELECT json_extract(body,'$.kind') FROM deliveries ORDER BY rowid")] == ["post.created","post.deleted"]
+        await client._save_states_and_entities()
+        assert client.session.get_update_state(7).pts == 17
+    dialog = ReadClient(deployment.cfg,deployment.cfg.session("a"),42)
+    with patch.object(dialog,"get_me",return_value=types.User(42,bot=False)):
+        await dialog.verify()
+    dialog._message_box.set_state(state(300))
+    dialog._message_box.try_set_channel_state(7,500)
+    dialog._message_box.try_set_channel_state(8,22)
+    await dialog.disconnect()
+    with closing(SQLiteSession(str(deployment.cfg.session("a")))) as session:
+        assert [session.get_update_state(i).pts for i in (0,7,8)] == [10,17,22]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size",[types.PhotoSizeProgressive("y",4,4,[2,4]),types.PhotoSize("x",4,4,4),types.PhotoCachedSize("c",4,4,b"data")])
+async def test_real_photo_selection(deployment,size):
+    """Exercise actual rendition selection and chunk iteration, mocking the final file RPC.
+
+    :param deployment: Verified account fixture.
+    :param size: Native progressive, ordinary or embedded still size.
+    """
+    client = ReadClient(deployment.cfg,deployment.cfg.session("a"),42,monitor=True)
+    deployment.clients["a"] = client
+    msg = post(11)
+    msg.media = types.MessageMediaPhoto(photo=types.Photo(7,123,b"ref",msg.date,[size],1,
+                                           video_sizes=[types.VideoSize("v",8,8,100)]))
+    client._transport_send = AsyncMock(return_value=types.upload.File(types.storage.FileJpeg(),0,b"data"))
+    try:
+        with patch.object(client,"get_me",return_value=types.User(42,bot=False)):
+            await client.verify()
+        client.admit_updates()
+        with patch.object(client,"get_messages",return_value=msg):
+            row = dict(account="a",source="10",post=11,native="Photo:7",size=4)
+            output = io.BytesIO()
+            await deployment.fetch(row,output)
+            assert output.getvalue() == b"data"
+            if isinstance(size,types.PhotoCachedSize):
+                client._transport_send.assert_not_called()
+            else:
+                request = client._transport_send.call_args.args[0]
+                assert type(request) is rpc.upload.GetFileRequest and request.location.thumb_size == size.type
+            with patch.object(client,"download_media",return_value=None),pytest.raises(ConnectionError):
+                await deployment.fetch(dict(row,size=None),io.BytesIO())
+    finally:
+        await client.disconnect()

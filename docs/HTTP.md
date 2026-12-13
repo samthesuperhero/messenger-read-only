@@ -1,6 +1,6 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract 0.1.1.** These interfaces are implemented in release 0.1.1. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
+**Consumer contract 0.1.2.** These interfaces are implemented in release 0.1.2. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
 
 ## Connections and authorization
 
@@ -80,6 +80,6 @@ Obtain the API credential and the independent callback credential from the opera
 
 Native payloads use an underscore field for object type, optional null fields, nested arrays and objects. Binary metadata uses base64. Native datetime values and the envelope observation time use Moscow time. Some native numeric identifiers can exceed the exact integer range of JavaScript Number. Use a lossless JSON reader when preserving those values. Store the envelope identity strings exactly. An edit supplies the observed current post object. Process a deletion by its three-part post identity. Service messages can carry an action instead of message text. Album members arrive as individual messages and may share a native grouping identifier.
 
-Normal callback success is any 2xx response. The sender waits up to 30 seconds per attempt and uses exponential retry delays capped at 256 seconds, honoring longer numeric Retry-After values. Credential rejection delays another attempt by at least 300 seconds. Redelivery uses the same event ID. Jobs survive restart. A permanently inaccessible source can yield a failed job with error code source_unavailable. A temporarily offline account can leave a job queued. HTTP callbacks can complete in a different order from upstream observations.
+Normal callback success is any 2xx response. The sender waits up to 30 seconds per attempt and uses exponential retry delays capped at 256 seconds, honoring longer numeric Retry-After values. Credential rejection delays another attempt by at least 300 seconds. Redelivery uses the same event ID. Jobs survive restart. A permanently inaccessible source can yield a failed job with error code source_unavailable. A stored source that cannot be represented for a scan yields a failed job with error code `invalid_source`. Ask the operator to check the source registration before submitting a new request. A temporarily offline account can leave a job queued. HTTP callbacks can complete in a different order from upstream observations.
 
 The definition-only contract bundle includes an example event, machine-readable routing information and JSON Schemas. Pin the contract revision alongside the integration and accept additional envelope fields. [Event schema](../contract/event.schema.json) · [Backfill request](../contract/backfill.schema.json) · [Topology](../contract/topology.json) · [Example event](../contract/example-event.json)

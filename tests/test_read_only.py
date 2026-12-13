@@ -291,6 +291,8 @@ async def test_scoped_secondary_download(settings,tmp_path):
         sender = await client._borrow_exported_sender(4)
         try:
             assert isinstance(sender,FileSender)
+            await sender._handle_update(SimpleNamespace(obj=types.UpdatesTooLong()))
+            assert client._updates_queue.empty()
             with pytest.raises(PolicyDenied):
                 await sender.initialize_download(client._init_request,exported)
             with pytest.raises(PolicyDenied):

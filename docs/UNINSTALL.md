@@ -1,6 +1,6 @@
 # Manual removal on Fedora 43
 
-This runbook covers the 0.1.1 inventory. Deployment and removal verification on a disposable Fedora 43 host is pending. Run commands individually as root in one shell. Stop on an unexpected owner, mount, process or active lifecycle operation. Save required exports outside the deployment before removing anything. Database and session removal are irreversible. The state tree includes legacy, active, superseded and interrupted session generations. Review all corresponding authorizations before removal.
+This runbook covers the 0.1.2 inventory. Deployment and removal verification on a disposable Fedora 43 host is pending. Run commands individually as root in one shell. Stop on an unexpected owner, mount, process or active lifecycle operation. Save required exports outside the deployment before removing anything. Database and session removal are irreversible. The state tree includes legacy, active, superseded and interrupted session generations. Review all corresponding authorizations before removal. Removal of state.sqlite3 also destroys pending inbox batches and unacknowledged deliveries.
 
 The shell variables below hold the numeric service identity, a private temporary checklist directory and the active lifecycle lock descriptor. Record the UID/GID from the last successful manifest if resuming after account deletion. The operator-owned checkout and shared RPMs remain under host administration.
 

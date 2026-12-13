@@ -4,6 +4,8 @@ A single Python service monitors messages through multiple authorized user accou
 
 The upstream client denies unapproved requests, including read receipts, reactions, membership changes and content writes. Only the interactive CLI can log in a user. An authorized attachment download may extend the existing session to the file’s data center.
 
+Release 0.1.2 stages monitored updates in SQLite before dispatch and requests missed changes after verified reconnects. Check `status` for `ingestion_failed`, `pending_updates` and `last_possible_gap`. See [recovery and upgrade guidance](docs/OPERATIONS.md) before applying migration 0005. Backfill can recover accessible snapshots but cannot reconstruct all missed edits or deletions.
+
 Consumer developers can start with the [HTTP contract](docs/HTTP.md) and [machine-readable definitions](contract/topology.json). Operators can inspect the [deployment inventory](docs/OPERATIONS.md), [account setup](docs/TELEGRAM-USER.md) and [manual removal procedure](docs/UNINSTALL.md).
 
 ## First operation

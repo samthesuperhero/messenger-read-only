@@ -5,14 +5,17 @@ import copy
 import getpass
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import telethon
-from telethon import TelegramClient, errors, functions as rpc
+from telethon import TelegramClient, errors, functions as rpc, types, utils
 from telethon.network.mtprotosender import MTProtoSender
 from telethon.tl.alltlobjects import LAYER
 
 from .config import Settings, secret
+from .ingestion import Inbox
+from .logs import log
 
 
 class PolicyDenied(PermissionError):
@@ -60,6 +63,16 @@ def prompt_phone() -> str:
     if not re.fullmatch(r"\+[1-9][0-9]{6,14}",phone):
         raise ValueError("invalid international number")
     return phone[1:]
+
+
+class SecondaryUpdates:
+    """Discard secondary copies after transport handling, leaving primary dispatch authoritative."""
+
+    def put_nowait(self, update) -> None:
+        """Accept a pushed update without buffering or dispatching it.
+
+        :param update: Decoded update from a file-only connection.
+        """
 
 
 class FileSender(MTProtoSender):
@@ -114,6 +127,11 @@ class ReadClient(TelegramClient):
         # Only a verified daemon client may dispatch events or request file routing.
         self._monitor = monitor
         self._verified = False
+        # The monitor binds the inbox after verifying the registered human identity.
+        self.inbox: Inbox | None = None
+        self._batch_pending = False
+        # The message box can filter nonzero-pts edits/deletions from difference results.
+        self._difference_updates = ()
         self._admitted = asyncio.Event()
         # Only the foreground login task can issue the particular authentication step.
         self._login_task = None
@@ -176,7 +194,12 @@ class ReadClient(TelegramClient):
             raise PolicyDenied("secondary transport denied")
         for item in request if type(request) in (list,tuple) else (request,):
             self._check(item)
-        return await super()._call(sender,request,ordered=ordered,flood_sleep_threshold=flood_sleep_threshold)
+        result = await super()._call(sender,request,ordered=ordered,flood_sleep_threshold=flood_sleep_threshold)
+        if self.inbox and isinstance(result,(types.updates.DifferenceTooLong,types.updates.ChannelDifferenceTooLong)):
+            self.inbox.gap()
+        if self.inbox and isinstance(result,(types.updates.Difference,types.updates.DifferenceSlice,types.updates.ChannelDifference)):
+            self._difference_updates = result.other_updates
+        return result
 
     async def fetch_media(self, message, file, thumb) -> None:
         """Permit secondary file routing only while serving a verified cache miss.
@@ -204,7 +227,7 @@ class ReadClient(TelegramClient):
         if task not in self._downloads:
             raise PolicyDenied("file transfer outside an authorized download")
         dc = await self._get_dc(dc_id)
-        sender = FileSender(None,loggers=self._log)
+        sender = FileSender(None,loggers=self._log,updates_queue=SecondaryUpdates())
         try:
             await sender.connect(self._connection(dc.ip_address,dc.port,dc.id,loggers=self._log,
                                                   proxy=self._proxy,local_addr=self._local_addr))
@@ -245,6 +268,77 @@ class ReadClient(TelegramClient):
         """
         human(user,self.expected)
         return await super()._on_login(user)
+
+    async def _save_states_and_entities(self) -> None:
+        """Keep all save paths behind the batch barrier, including keepalive and shutdown.
+
+        Dialog clients must never replace a monitor checkpoint with a fresh login state.
+        Dialog discovery may seed a previously unknown channel for first catch-up.
+        """
+        if isinstance(self,ProvisioningClient) or (
+            self._admitted.is_set() and self.inbox and not self.inbox.failed
+            and not self._batch_pending and self._updates_error is None
+        ):
+            await super()._save_states_and_entities()
+        elif not self._monitor and self._verified:
+            _, channels = self._message_box.session_state()
+            for channel,pts in channels.items():
+                if self.session.get_update_state(channel) is None:
+                    self.session.set_update_state(channel,types.updates.State(pts,0,datetime.now(timezone.utc),0,0))
+
+    async def _preprocess_updates(self, updates, users, chats):
+        """Take ownership of a full message-box batch before Telethon can save its new state.
+
+        :param updates: Ordered socket or difference batch after in-memory cursor advancement.
+        :param users: Associated native users.
+        :param chats: Associated native chats.
+        :returns: Empty list because the inbox already dispatched this batch sequentially.
+        """
+        self._batch_pending = True
+        if self.inbox is None:
+            raise PolicyDenied("missing verified inbox")
+        if self._difference_updates:
+            # The library reuses the original objects for accepted other_updates.
+            # Process newly recovered posts before their unscoped deletion notices.
+            originals = {id(item) for item in self._difference_updates}
+            updates = [item for item in updates if id(item) not in originals] + self._difference_updates
+            self._difference_updates = ()
+        staged = self.inbox.stage(updates)
+        await super()._preprocess_updates([],users,chats)
+        if staged:
+            await self.inbox.dispatch(self)
+        self._batch_pending = False
+        return []
+
+    async def catch_up(self) -> None:
+        """Request account and known monitored channel differences on startup and reconnect."""
+        if self.inbox:
+            _, channels = self._message_box.session_state()
+            sources = {row[0] for row in self.inbox.db.execute("SELECT source FROM sources WHERE account=?",(self.inbox.account,))}
+            for channel in channels:
+                if str(utils.get_peer_id(types.PeerChannel(channel))) in sources:
+                    if self._mb_entity_cache.get(channel):
+                        self._message_box.try_begin_get_diff(channel,"monitored channel recovery")
+                    else:
+                        self.inbox.gap()
+        await super().catch_up()
+
+    async def _handle_auto_reconnect(self) -> None:
+        """Revalidate the human identity before requesting immediate difference recovery."""
+        if not self._admitted.is_set():
+            return
+        try:
+            async with asyncio.timeout(45):
+                await self.verify()
+                await self.catch_up()
+        except Exception as exc:
+            if self.inbox:
+                log("ingestion","reconnect_failed",account=self.inbox.account,reason=type(exc).__name__)
+            await self.disconnect()
+
+    def unfinished_batch(self) -> bool:
+        """Expose a failed batch to the supervisor even when Telethon swallowed the exception."""
+        return self._batch_pending or bool(self.inbox and self.inbox.failed)
 
     async def _update_loop(self) -> None:
         """Hold queued updates until the monitor validates the session and installs handlers."""

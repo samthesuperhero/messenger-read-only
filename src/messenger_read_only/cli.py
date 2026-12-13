@@ -15,7 +15,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from .config import Settings, callback, label, secret, stamp
+from .config import Settings, callback, label, secret, source_id, stamp
 from .db import connect, migrate
 from .events import job_status, request_job
 
@@ -32,7 +32,7 @@ def parser() -> argparse.ArgumentParser:
     register.add_argument("--reauthorize",action="store_true",help="explicitly replace an existing registration after identity verification")
     source = subs.add_parser("source-add",help="monitor a source accessible to the account")
     source.add_argument("account",type=label)
-    source.add_argument("source",type=int,help="signed source ID from account-dialogs")
+    source.add_argument("source",type=source_id,help="signed source ID from account-dialogs")
     source.add_argument("name",help="operator display name")
     dialogs = subs.add_parser("account-dialogs",help="list accessible sources; stop the service first")
     dialogs.add_argument("account",type=label)
@@ -46,7 +46,7 @@ def parser() -> argparse.ArgumentParser:
         sub = subs.add_parser(name)
         sub.add_argument("consumer",type=label)
         sub.add_argument("account",type=label)
-        sub.add_argument("source",type=int)
+        sub.add_argument("source",type=source_id)
         if name == "backfill":
             sub.add_argument("days",type=int)
             sub.add_argument("--key",help="reuse this key to safely retry a submission")
@@ -122,8 +122,9 @@ def report(db: sqlite3.Connection) -> dict:
         db.execute("BEGIN")
         heartbeat = db.execute("SELECT heartbeat FROM runtime WHERE singleton=1").fetchone()[0]
         accounts = []
-        for row in db.execute("SELECT id,state,connected_at,observed_at FROM accounts ORDER BY id"):
-            accounts.append(dict(id=row["id"],state=row["state"],last_connected=stamp(row["connected_at"]) if row["connected_at"] else None,last_live_event=stamp(row["observed_at"]) if row["observed_at"] else None))
+        for row in db.execute("SELECT id,state,connected_at,observed_at,gap_at,(SELECT count(*) FROM inbox WHERE account=accounts.id) AS staged FROM accounts ORDER BY id"):
+            accounts.append(dict(id=row["id"],state=row["state"],last_connected=stamp(row["connected_at"]) if row["connected_at"] else None,last_live_event=stamp(row["observed_at"]) if row["observed_at"] else None,
+                                 pending_updates=row["staged"],last_possible_gap=stamp(row["gap_at"]) if row["gap_at"] else None))
         return {
             "reported_at":stamp(time.time()),
             "last_service_heartbeat":stamp(heartbeat) if heartbeat else None,

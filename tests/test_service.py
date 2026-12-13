@@ -15,7 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from telethon import types
 
 from messenger_read_only.db import connect, migrate
-from messenger_read_only.events import enqueue
+from messenger_read_only.events import enqueue, request_job
 from messenger_read_only.http import application, deliver
 from messenger_read_only.media import MediaCache
 from messenger_read_only.monitor import Monitor
@@ -180,6 +180,70 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
         resumed.sweep(time.time())
         self.assertFalse(list(self.cache.root.iterdir()))
         self.assertIsNone(self.db.execute("SELECT access FROM media").fetchone()[0])
+
+    async def test_overtaken_delivery(self) -> None:
+        """Let live edits, deletion and an older snapshot overtake a rejected creation."""
+        received = []
+
+        async def accept(request):
+            """Reject the first callback and track retry IDs across both endpoints.
+
+            :param request: Local consumer request carrying one envelope.
+            :returns: Temporary failure once, then acknowledgments.
+            """
+            received.append((request.path,await request.json()))
+            return web.Response(status=503 if len(received)==1 else 204)
+
+        sink = web.Application()
+        sink.router.add_post("/{route}",accept)
+        async with TestServer(sink) as server:
+            job = request_job(self.db,"alice","a","10",1,"overlap")
+            original = types.Message(id=5,peer_id=types.PeerUser(10),message="original",date=datetime.now(timezone.utc))
+            edited = types.Message(id=5,peer_id=types.PeerUser(10),message="edited",date=original.date)
+            with self.db:
+                self.db.execute("UPDATE consumers SET live=?,history=? WHERE id='alice'",(str(server.make_url("/live")),str(server.make_url("/history"))))
+                enqueue(self.db,"a","10",5,"post.created",original)
+                enqueue(self.db,"a","10",5,"post.edited",edited)
+                enqueue(self.db,"a","10",5,"post.deleted")
+                enqueue(self.db,"a","10",5,"post.snapshot",original,job,"alice")
+            worker = asyncio.create_task(deliver(self.db,"alice"))
+            try:
+                async with asyncio.timeout(6):
+                    while self.db.execute("SELECT count(*) FROM deliveries WHERE done=0").fetchone()[0]:
+                        await asyncio.sleep(0.01)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker,return_exceptions=True)
+        self.assertEqual([body["kind"] for _,body in received],["post.created","post.edited","post.deleted","post.snapshot","post.created"])
+        self.assertEqual(received[0],received[-1])
+        self.assertEqual(received[1][1]["payload"]["message"],"edited")
+        self.assertIsNone(received[2][1]["payload"])
+        self.assertEqual(received[3][0],"/history")
+        self.assertEqual(received[3][1]["job_id"],job)
+        self.assertEqual(received[3][1]["payload"]["message"],"original")
+        self.assertEqual(len({body["event_id"] for _,body in received}),4)
+
+    async def test_retention_preserves_undelivered(self) -> None:
+        """Expire attachment bytes while preserving pending live and historical references."""
+        job = request_job(self.db,"alice","a","10",1,"retention")
+        message = types.Message(id=5,peer_id=types.PeerUser(10),message="media",date=datetime.now(timezone.utc))
+        message.media = types.MessageMediaPhoto(photo=types.Photo(7,123,b"ref",message.date,[types.PhotoSize("x",4,4,7)],1))
+        with self.db:
+            enqueue(self.db,"a","10",5,"post.created",message)
+            enqueue(self.db,"a","10",5,"post.snapshot",message,job,"alice")
+        row = self.db.execute("SELECT * FROM media WHERE post=5").fetchone()
+        async with self.cache.open(row) as reader:
+            self.assertEqual(reader.read(),b"example")
+        pending = list(self.db.execute("SELECT event,body FROM deliveries WHERE done=0 ORDER BY event"))
+        self.assertEqual(len(pending),2)
+        self.cache.sweep(time.time()+365*86400)
+        self.assertFalse(list(self.cache.root.iterdir()))
+        self.assertEqual(list(self.db.execute("SELECT event,body FROM deliveries WHERE done=0 ORDER BY event")),pending)
+        for delivery in pending:
+            self.assertIn(row["id"],delivery["body"])
+        async with self.cache.open(row) as reader:
+            self.assertEqual(reader.read(),b"example")
+        self.assertEqual(self.fetch_count,2)
 
     async def test_retry_after_restart(self) -> None:
         """An ambiguous callback remains pending across reconnect and retains its deduplication key."""

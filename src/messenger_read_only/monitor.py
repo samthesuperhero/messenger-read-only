@@ -3,12 +3,14 @@
 import asyncio
 import math
 import sqlite3
+import struct
 import time
 from datetime import datetime, timezone
 
 from telethon import events, errors, utils, types
 
-from .config import Settings
+from .config import Settings, source_id
+from .ingestion import Inbox, IngestionError
 from .upstream import ReadClient
 from .events import enqueue
 from .logs import log
@@ -95,14 +97,18 @@ class Monitor:
             async with asyncio.timeout(45):
                 await client.connect()
                 await client.verify()
-            client.add_event_handler(created, events.NewMessage())
-            client.add_event_handler(service_post, events.Raw(types=(types.UpdateNewChannelMessage,types.UpdateNewMessage)))
-            client.add_event_handler(edited, events.MessageEdited())
-            client.add_event_handler(deleted, events.MessageDeleted())
+            inbox = client.inbox = Inbox(self.db,account)
+            client.add_event_handler(inbox.guard(created), events.NewMessage())
+            client.add_event_handler(inbox.guard(service_post), events.Raw(types=(types.UpdateNewChannelMessage,types.UpdateNewMessage)))
+            client.add_event_handler(inbox.guard(edited), events.MessageEdited())
+            client.add_event_handler(inbox.guard(deleted), events.MessageDeleted())
+            await inbox.dispatch(client)
             client.admit_updates()
             self.clients[account] = client
             self.state(account, "online")
             await client.disconnected
+            if client.unfinished_batch():
+                raise IngestionError("unfinished live batch")
         finally:
             self.clients.pop(account,None)
             await client.disconnect()
@@ -113,9 +119,12 @@ class Monitor:
         :param account: Local account label used to select and report an isolated session.
         :param value: Sanitized account state visible to the operator.
         """
-        with self.db:
-            self.db.execute("UPDATE accounts SET state=?,connected_at=CASE WHEN ?='online' THEN ? ELSE connected_at END WHERE id=?", (value,value,time.time(),account))
         log("account","state",account=account,state=value)
+        try:
+            with self.db:
+                self.db.execute("UPDATE accounts SET state=?,connected_at=CASE WHEN ?='online' THEN ? ELSE connected_at END WHERE id=?", (value,value,time.time(),account))
+        except sqlite3.Error:
+            log("account","state_write_failed",account=account)
 
     async def supervise(self, account: str) -> None:
         """Retry transport failures independently while exposing actionable session states.
@@ -127,6 +136,8 @@ class Monitor:
             try:
                 await self.account(account)
                 self.state(account,"disconnected")
+            except IngestionError:
+                self.state(account,"ingestion_failed")
             except (PermissionError, errors.UnauthorizedError):
                 self.state(account,"reauthorization_required")
                 delay = 300
@@ -157,13 +168,19 @@ class Monitor:
 
         :param job: Persisted job row containing source, frozen time window and restart cursor.
         """
+        try:
+            source = source_id(job["source"])
+        except ValueError:
+            with self.db:
+                self.db.execute("UPDATE jobs SET failure='invalid_source' WHERE id=?", (job["id"],))
+            return
         client = self.clients.get(job["account"])
         if client is None:
             return
         count = 0
         lower = job["upper"] - 86400 * job["depth"]
         async with asyncio.timeout(60):
-            async for message in client.iter_messages(int(job["source"]), offset_date=datetime.fromtimestamp(math.ceil(job["upper"]),timezone.utc) if not job["cursor"] else None, offset_id=job["cursor"], limit=64):
+            async for message in client.iter_messages(source, offset_date=datetime.fromtimestamp(math.ceil(job["upper"]),timezone.utc) if not job["cursor"] else None, offset_id=job["cursor"], limit=64):
                 if message.date.timestamp() < lower:
                     break
                 with self.db:
@@ -188,6 +205,9 @@ class Monitor:
                     await self.scan(job)
                 except errors.FloodWaitError as exc:
                     retries[account] = clock.time() + max(1,exc.seconds)
+                except (OverflowError, struct.error):
+                    with self.db:
+                        self.db.execute("UPDATE jobs SET failure='invalid_source' WHERE id=?", (job["id"],))
                 except (errors.ChannelPrivateError, errors.ChatAdminRequiredError, errors.PeerIdInvalidError):
                     with self.db:
                         self.db.execute("UPDATE jobs SET failure='source_unavailable' WHERE id=?", (job["id"],))
@@ -217,6 +237,6 @@ class Monitor:
             thumb = max(medium.sizes,key=lambda item: utils._photo_size_byte_count(item) or 0,default=None) if msg.photo else None
             if msg.photo and thumb is None:
                 raise FileNotFoundError("attachment unavailable")
-            await client.fetch_media(msg, file=file, thumb=thumb)
-            if row["size"] is not None and file.tell() != row["size"]:
+            await client.fetch_media(msg, file=file, thumb=thumb.type if thumb else None)
+            if not file.tell() or (row["size"] is not None and file.tell() != row["size"]):
                 raise ConnectionError("incomplete transfer")

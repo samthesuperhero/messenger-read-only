@@ -21,6 +21,10 @@ Application source lives in src/messenger_read_only. db.py manages ordered, immu
 
 Keep all account clients in upstream.py. With any approved Telethon upgrade review connection handshakes, task ownership, sender dispatch, keepalives, login, updates and borrowed download transports against the pinned code. Exercise tests/test_read_only.py, migration recovery and HTTP denial tests before shipping. Never broaden the allowlist solely to silence an error. Verify with an operator-approved account that monitoring, history and a cross-data-center cache miss preserve unread status and content. Check for unexpected session authorizations separately.
 
+ingestion.py stages one account batch at a time. tests/test_recovery.py exercises the real 1.46.0 message box, sender policy, callbacks, native serialization, SQLite session saves and attachment iterator against synthetic responses. Keep sequential dispatch and rerun failure injection for staging, handler commits and restart. Review both account and channel differences, including nonzero positions in other_updates, before changing the pinned library. tests/test_history.py covers interrupted and exact-size pages and malformed sources. tests/test_service.py checks unordered retries and cache expiration with pending deliveries.
+
+Run pytest with `-rx` to see the two strict expected failures in tests/test_download_limits.py. Only the specific excess-concurrency assertion is expected to fail. Remove those marks when Phase B enforces the proposed ceilings of two concurrent reads per account and eight overall. Phase A verifies coalescing per attachment. It retains existing delivery retention and unordered consumer semantics. Neither Phase B database pruning nor Phase C reconciliation is implemented.
+
 For a local development run use private absolute directories and the example INI. The two shell variables below are the absolute durable state and cache directories created under the current checkout. The CLI interpreter override points the Bash wrapper at the development venv. Run status in a second shell with the same settings.
 
 ```bash
