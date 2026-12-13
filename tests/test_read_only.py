@@ -1,0 +1,319 @@
+"""Enforce the upstream policy offline against the actual pinned client and SQLite sessions."""
+
+import asyncio
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+from telethon import TelegramClient, errors, functions as rpc, types
+from telethon.network.mtprotosender import MTProtoSender
+
+from messenger_read_only.cli import login
+from messenger_read_only.config import Settings
+from messenger_read_only.db import connect, migrate
+from messenger_read_only.monitor import Monitor
+from messenger_read_only.upstream import FileSender, PolicyDenied, ProvisioningClient, ReadClient
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    """Create an isolated configuration and synthetic application credential.
+
+    :param tmp_path: Private pytest directory for the duration of a test.
+    :returns: Validated settings without any real identity.
+    """
+    secret = tmp_path/"app.secret"
+    secret.write_text("synthetic")
+    secret.chmod(0o600)
+    config = tmp_path/"config.ini"
+    config.write_text(f"[storage]\nstate={tmp_path/'state'}\ncache={tmp_path/'cache'}\n[account]\napi_id=1\napi_hash_file={secret}\n")
+    return Settings(config)
+
+
+@pytest.fixture
+def ledger(tmp_path: Path):
+    """Supply a migrated local registration database.
+
+    :param tmp_path: Disposable state directory.
+    :yields: Connection closed even on failed assertions.
+    """
+    with closing(connect(tmp_path/"ledger.db")) as db:
+        migrate(db)
+        yield db
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phone",["1234:synthetic-token","+1234567:token","123456789","","+123abc45","+１２３４５６７"])
+async def test_reject_before_client(settings,ledger,phone):
+    """Reject invalid input before creating a session or connecting.
+
+    :param settings: Temporary application configuration.
+    :param ledger: Empty database.
+    :param phone: Invalid terminal input.
+    """
+    with patch("sys.stdin.isatty",return_value=True), patch("getpass.getpass",return_value=phone), patch.object(ProvisioningClient,"__init__",return_value=None) as create:
+        with pytest.raises(ValueError):
+            await login(settings,ledger,"label",False)
+        create.assert_not_called()
+        assert not settings.state.exists()
+
+
+@pytest.mark.asyncio
+async def test_deny_unreviewed_and_mutating_calls(settings,tmp_path):
+    """Check direct, nested, implicit, unknown and mixed-batch RPC paths before transport.
+
+    :param settings: Temporary application configuration.
+    :param tmp_path: Test session parent.
+    """
+    client = ReadClient(settings,tmp_path/"read.session",42,monitor=True)
+    transport = client._transport_send = Mock()
+    try:
+        methods = (
+            rpc.messages.SendMessageRequest,rpc.messages.SendMediaRequest,rpc.messages.EditMessageRequest,
+            rpc.messages.ForwardMessagesRequest,rpc.messages.DeleteMessagesRequest,rpc.channels.DeleteMessagesRequest,
+            rpc.messages.ReadHistoryRequest,rpc.channels.ReadHistoryRequest,rpc.messages.ReadMessageContentsRequest,
+            rpc.messages.ReadMentionsRequest,rpc.messages.ReadReactionsRequest,rpc.messages.SendReactionRequest,
+            rpc.messages.SetTypingRequest,rpc.channels.JoinChannelRequest,rpc.channels.LeaveChannelRequest,
+            rpc.account.UpdateStatusRequest,rpc.account.UpdateProfileRequest,rpc.auth.LogOutRequest,
+            rpc.auth.ResetAuthorizationsRequest,rpc.auth.ImportBotAuthorizationRequest,rpc.auth.SignUpRequest,
+            rpc.auth.ExportAuthorizationRequest,rpc.auth.ImportAuthorizationRequest,rpc.auth.SendCodeRequest,
+            rpc.auth.SignInRequest,rpc.auth.CheckPasswordRequest,rpc.upload.ReuploadCdnFileRequest,
+            rpc.messages.GetMessagesViewsRequest,rpc.account.GetAuthorizationsRequest,
+        )
+        for method in methods:
+            # No field access or entity resolution is permissible for an unapproved type.
+            request = object.__new__(method)
+            with pytest.raises(PolicyDenied):
+                await client(request)
+            with pytest.raises(PolicyDenied):
+                client._sender.send([rpc.updates.GetStateRequest(),rpc.InvokeWithoutUpdatesRequest(request)])
+        with pytest.raises(PolicyDenied):
+            await client.send_read_acknowledge(types.InputPeerSelf(),max_id=7)
+        with pytest.raises(PolicyDenied):
+            await client.send_message(types.InputPeerSelf(),"synthetic")
+        with pytest.raises(PolicyDenied):
+            await client(rpc.auth.ImportBotAuthorizationRequest(0,1,"fake","1234:fake"))
+        with pytest.raises(PolicyDenied):
+            await client._get_cdn_client(None)
+        with pytest.raises(PolicyDenied):
+            await client._create_exported_sender(2)
+        transport.assert_not_called()
+        client._init_request.query = rpc.help.GetConfigRequest()
+        client._sender.send(rpc.InvokeWithLayerRequest(1,client._init_request))
+        transport.assert_called_once()
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_native_phone_flow(settings,tmp_path):
+    """Drive the pinned library's actual code and sign-in helpers without network access.
+
+    :param settings: Isolated application configuration.
+    :param tmp_path: Disposable candidate session directory.
+    """
+    client = ProvisioningClient(settings,tmp_path/"phone.session",42)
+    phone = "15555550101"
+    user = types.User(id=42,access_hash=123,phone=phone,bot=False,is_self=True)
+    now = datetime.now(timezone.utc)
+    replies = {
+        rpc.auth.SendCodeRequest: types.auth.SentCode(types.auth.SentCodeTypeApp(5),"hash"),
+        rpc.auth.SignInRequest: types.auth.Authorization(user),
+        rpc.updates.GetStateRequest: types.updates.State(1,0,now,0,0),
+        rpc.updates.GetDifferenceRequest: types.updates.DifferenceEmpty(now,0),
+    }
+    seen = []
+
+    async def transport(request,ordered=False):
+        """Respond to the expected wrapped requests in the offline phone flow.
+
+        :param request: Native update-suppressed RPC.
+        :param ordered: Telethon transport ordering flag.
+        :returns: Synthetic server response matching the RPC.
+        """
+        assert type(request) is rpc.InvokeWithoutUpdatesRequest
+        seen.append(type(request.query))
+        return replies[type(request.query)]
+
+    client._transport_send = transport
+    try:
+        with (patch.object(client,"connect"),patch.object(client,"get_me",side_effect=[None,None,user]),
+              patch("sys.stdin.isatty",return_value=True),patch("getpass.getpass",return_value="01234")):
+            assert await client.authorize(phone) == 42
+            assert seen == list(replies)
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_auth_scope_and_2fa(settings,tmp_path):
+    """Bind each authentication step to one task, phone and attempt; reject bot fallback.
+
+    :param settings: Temporary application configuration.
+    :param tmp_path: Candidate session parent.
+    """
+    client = ProvisioningClient(settings,tmp_path/"candidate.session",42)
+    identity = SimpleNamespace(id=42,phone="15555550101",bot=False)
+    client._transport_send = Mock()
+
+    async def send_code(phone):
+        """Probe foreground, wrong-phone, concurrent and bot requests during the code step.
+
+        :param phone: Validated digits supplied to Telethon.
+        """
+        request = rpc.auth.SendCodeRequest(phone,1,"fixture",types.CodeSettings())
+        client._sender.send(request)
+        with pytest.raises(PolicyDenied):
+            client._sender.send(rpc.auth.SendCodeRequest("15555550102",1,"fixture",types.CodeSettings()))
+        with pytest.raises(PolicyDenied):
+            client._sender.send(rpc.auth.ImportBotAuthorizationRequest(0,1,"fixture","1:bot"))
+        with pytest.raises(PolicyDenied):
+            await asyncio.create_task(client(request))
+
+    async def sign_in(**kwargs):
+        """Emulate a password challenge after the phone code.
+
+        :param kwargs: Foreground code or password supplied by the operator.
+        """
+        if "code" in kwargs:
+            client._sender.send(rpc.auth.SignInRequest(kwargs["phone"],"fixture",kwargs["code"]))
+            raise errors.SessionPasswordNeededError(None)
+        client._sender.send(rpc.account.GetPasswordRequest())
+        client._sender.send(rpc.auth.CheckPasswordRequest(types.InputCheckPasswordEmpty()))
+
+    try:
+        with (patch.object(client,"connect"),patch.object(client,"get_me",side_effect=[None,identity]),
+              patch("sys.stdin.isatty",return_value=True),patch("getpass.getpass",side_effect=["01234","test"]),
+              patch.object(client,"send_code_request",send_code),patch.object(client,"sign_in",sign_in)):
+            assert await client.authorize(identity.phone) == 42
+            assert client._transport_send.call_count == 4
+            with pytest.raises(PolicyDenied):
+                client._sender.send(rpc.auth.SignInRequest(identity.phone,"fixture","01234"))
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [None,SimpleNamespace(id=42,bot=True),SimpleNamespace(id=43,bot=False),SimpleNamespace(id=42,bot=False,deleted=True)])
+async def test_untrusted_session_never_admitted(settings,ledger,identity):
+    """Keep unauthorized, bot and mismatched sessions out of dialogs and monitoring.
+
+    :param settings: Temporary application configuration.
+    :param ledger: Registration database.
+    :param identity: Untrusted response to identity lookup.
+    """
+    path = settings.session("owner")
+    path.parent.mkdir(parents=True)
+    path.touch()
+    with ledger:
+        ledger.execute("INSERT INTO accounts(id,identity) VALUES ('owner',42)")
+    monitor = Monitor(settings,ledger)
+    with (patch.object(ReadClient,"connect"),patch.object(ReadClient,"get_me",return_value=identity),
+          patch.object(ReadClient,"iter_dialogs") as dialogs,patch.object(ReadClient,"add_event_handler") as register,
+          patch.object(ReadClient,"admit_updates") as admit):
+        with pytest.raises(PermissionError):
+            await login(settings,ledger,"owner",True)
+        with pytest.raises(PermissionError):
+            await monitor.account("owner")
+        dialogs.assert_not_called()
+        register.assert_not_called()
+        admit.assert_not_called()
+        assert not monitor.clients
+
+
+@pytest.mark.asyncio
+async def test_replacement_rollback(settings,ledger):
+    """Preserve legacy session bytes and sidecars across failures and successful publication.
+
+    :param settings: Isolated configuration.
+    :param ledger: Account database with an existing registration.
+    """
+    old = settings.session("existing")
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"prior")
+    prior_wal = Path(str(old)+"-wal")
+    prior_wal.write_bytes(b"prior-wal")
+    with ledger:
+        ledger.execute("INSERT INTO accounts(id,identity) VALUES ('existing',42)")
+    with patch("messenger_read_only.upstream.prompt_phone") as prompt:
+        with pytest.raises(ValueError):
+            await login(settings,ledger,"existing",False)
+        with pytest.raises(ValueError):
+            await login(settings,ledger,"unknown",False,True)
+        prompt.assert_not_called()
+    with (patch("messenger_read_only.upstream.prompt_phone",return_value="15555550101"),
+          patch.object(ProvisioningClient,"authorize",side_effect=[PermissionError(),43,42,42]),
+          patch.object(TelegramClient,"log_out") as logout):
+        for _ in range(2):
+            with pytest.raises(PermissionError):
+                await login(settings,ledger,"existing",False,True)
+            assert set(old.parent.iterdir()) == {old,prior_wal}
+        with pytest.raises(sqlite3.IntegrityError):
+            await login(settings,ledger,"duplicate",False)
+        assert not list(settings.session("duplicate").parent.iterdir())
+        assert ledger.execute("SELECT session_generation FROM accounts").fetchone()[0] is None
+        await login(settings,ledger,"existing",False,True)
+        generation = ledger.execute("SELECT session_generation FROM accounts").fetchone()[0]
+        assert generation and settings.session("existing",generation).is_file()
+        assert old.read_bytes()==b"prior" and prior_wal.read_bytes()==b"prior-wal"
+        logout.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_scoped_secondary_download(settings,tmp_path):
+    """Exercise the pinned secondary sender and ensure transfer rights expire even on failure.
+
+    :param settings: Test configuration with no real upstream credentials.
+    :param tmp_path: Private temporary session directory.
+    """
+    client = ReadClient(settings,tmp_path/"download.session",42,monitor=True)
+    with pytest.raises(PolicyDenied):
+        client.admit_updates()
+    with patch.object(client,"get_me",return_value=SimpleNamespace(id=42,bot=False)):
+        await client.verify()
+    client.admit_updates()
+    client._get_dc = AsyncMock(return_value=SimpleNamespace(id=4,ip_address="127.0.0.1",port=1))
+    client._connection = Mock()
+    exported = types.auth.ExportedAuthorization(id=42,bytes=b"test")
+    client._transport_send = AsyncMock(return_value=exported)
+
+    async def transfer(message,file,thumb):
+        """Trigger the real borrowed-sender path and exercise its restricted request set.
+
+        :param message: Synthetic post.
+        :param file: Unused synthetic file sink.
+        :param thumb: Unused rendition.
+        """
+        sender = await client._borrow_exported_sender(4)
+        try:
+            assert isinstance(sender,FileSender)
+            with pytest.raises(PolicyDenied):
+                await sender.initialize_download(client._init_request,exported)
+            with pytest.raises(PolicyDenied):
+                sender.send(rpc.auth.LogOutRequest())
+            with pytest.raises(PolicyDenied):
+                await client._call(sender,rpc.messages.ReadHistoryRequest(types.InputPeerSelf(),1))
+            await client._call(sender,rpc.upload.GetFileRequest(types.InputDocumentFileLocation(1,2,b"ref",""),0,4096))
+        finally:
+            await client._return_exported_sender(sender)
+
+    try:
+        with (patch.object(client,"download_media",transfer),patch.object(FileSender,"connect"),
+              patch.object(FileSender,"disconnect"),patch.object(MTProtoSender,"send",new_callable=AsyncMock) as send):
+            await client.fetch_media(None,None,None)
+            assert type(client._transport_send.call_args.args[0]) is rpc.auth.ExportAuthorizationRequest
+            assert type(send.call_args_list[0].args[0].query.query) is rpc.auth.ImportAuthorizationRequest
+            assert type(send.call_args_list[1].args[0]) is rpc.upload.GetFileRequest
+            assert not client._exports and not client._downloads
+            with patch.object(client,"download_media",side_effect=ConnectionError):
+                with pytest.raises(ConnectionError):
+                    await client.fetch_media(None,None,None)
+            assert not client._downloads
+            with pytest.raises(PolicyDenied):
+                await client(rpc.auth.ExportAuthorizationRequest(4))
+    finally:
+        await client.disconnect()

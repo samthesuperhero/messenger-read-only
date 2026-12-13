@@ -43,3 +43,22 @@ class MigrationTests(unittest.TestCase):
                 (root / "0002.sql").write_text("CREATE TABLE changed(i);")
                 with self.assertRaises(ValueError):
                     migrate(db, root)
+
+    def test_session_pointer_upgrade(self) -> None:
+        """Upgrade existing registrations and preserve their legacy path on transaction failure."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = Path(__file__).parents[1]/"src/messenger_read_only"
+            for number in range(1,4):
+                name = f"{number:04d}.sql"
+                (root/name).write_bytes((package/name).read_bytes())
+            with closing(connect(root/"test.db")) as db:
+                migrate(db,root)
+                with db:
+                    db.execute("INSERT INTO accounts(id,identity) VALUES ('demo',10)")
+                migrate(db)
+                with self.assertRaises(sqlite3.IntegrityError), db:
+                    db.execute("UPDATE accounts SET session_generation=?",("a"*32,))
+                    db.execute("UPDATE accounts SET session_generation='../escape'")
+                migrate(db)
+                self.assertEqual(tuple(db.execute("SELECT identity,session_generation FROM accounts").fetchone()),(10,None))

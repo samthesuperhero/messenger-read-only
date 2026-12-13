@@ -18,6 +18,22 @@ chmod 0640 /etc/messenger-read-only/secrets/telegram-api-hash.secret
 systemctl restart messenger-read-only.service
 ```
 
-Follow the account-add example in the root README. Enter the phone number, one-time login code and second factor when requested in the local terminal. Reauthorizing an existing label requires stopping the service and reusing the intended upstream identity. Dialog discovery acquires the same exclusive session-maintenance lock. New accounts become visible to the running service on its next two-second poll.
+For a new label use `account-add primary` as in the README. At a local terminal enter `+` followed by 7–15 ASCII digits including country code, then the numeric code and any requested two-step password. No spaces or punctuation. Bot tokens and malformed numbers fail before connection. There is no signup or generic login fallback. New accounts appear on the next two-second poll.
+
+To replace a revoked or incorrect session for an existing label, run as root using the same registered human identity. Dialog discovery also requires the service to be stopped.
+
+```bash
+systemctl stop messenger-read-only.service
+sudo -u messenger-read-only /opt/messenger-read-only/current/bin/messenger-read-only account-add primary --reauthorize
+systemctl start messenger-read-only.service
+```
+
+A failed attempt preserves the previous registration. Retry with a fresh candidate after correcting the cause. Local cleanup cannot undo a code request or completed login. Review unexpected or superseded authorizations in the owner’s official client, including legacy bot sessions left by earlier versions. Take care to retain the current session.
+
+## Strict read-only policy
+
+Daemon and dialog clients never prompt or sign in. The daemon defers update dispatch until the registered human ID matches. The RPC allowlist excludes sending, editing, deleting, reactions, typing, explicit presence changes, view increments, read acknowledgments, joining, leaving, profile changes and logout. Protocol acknowledgments and server observations of connections may still occur.
+
+An authorized attachment cache miss may require [authorization in another data center](https://core.telegram.org/api/datacenter). The service transfers the existing account authorization for that connection. The secondary sender is restricted to file reads and keepalives after the handshake. CDN redirects and reuploads are blocked.
 
 The integration uses account-scoped new-message, raw service-action, edit and deletion handlers. A revoked authorization appears in status as reauthorization_required. Check connectivity and the private application credential file if the state shows connection_or_configuration_error. Store each session under /var/lib/messenger-read-only/sessions in its own private label directory. Never export a session through the HTTP API. Only test real authorization on an operator-supplied account.

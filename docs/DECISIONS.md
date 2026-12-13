@@ -79,3 +79,9 @@ On 12.12.2026 Codex used port 8765 on IPv4 loopback, opaque local account labels
 ## D014 — Offline installer bootstrap, 13.12.2026
 
 The reported RPM query failed without exposing which package was missing. Use the approved D012 pip wheel after verifying its build-lock hash, create the release venv without ensurepip and remove the redundant host pip wheel requirement. Preserve mandatory host inventory checks and surface the exact missing package or failed query. No third-party versions change.
+
+## D015 — Strict upstream no-mutation policy, 13.12.2026
+
+The operator requires deny-by-default upstream RPCs. The generic login prompt could authorize a bot before the application rejected it. Restrict interactive phone login to existing human accounts on fresh private sessions. Publish a verified generation through one SQLite transaction. Keep existing paths valid until explicit replacement. Never log out remotely during cleanup.
+
+The operator accepted data-center routing for attachments. Permit export of the existing authorization and a single import on a restricted secondary connection during a requested download. This affects authorization state without editing content, changing membership or acknowledging reads. Deny CDN reupload, bot authorization and unreviewed RPCs. Local storage and consumer HTTP delivery remain in scope.

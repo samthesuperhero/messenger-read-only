@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -28,6 +29,7 @@ def parser() -> argparse.ArgumentParser:
         subs.add_parser(name)
     register = subs.add_parser("account-add",help="interactively authorize an existing user account")
     register.add_argument("account",type=label)
+    register.add_argument("--reauthorize",action="store_true",help="explicitly replace an existing registration after identity verification")
     source = subs.add_parser("source-add",help="monitor a source accessible to the account")
     source.add_argument("account",type=label)
     source.add_argument("source",type=int,help="signed source ID from account-dialogs")
@@ -51,46 +53,64 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
-async def login(cfg: Settings, db: sqlite3.Connection, account: str, dialogs: bool) -> None:
-    """Exclusively open an account session for interactive authorization or dialog discovery.
+async def login(cfg: Settings, db: sqlite3.Connection, account: str, dialogs: bool, reauthorize: bool = False) -> None:
+    """Read dialogs from a verified identity or publish an isolated user session.
 
-    :param cfg: Settings with application credentials and private session root.
-    :param db: Registration ledger. Publish only after successful authentication.
-    :param account: Safe path component selected by operator.
-    :param dialogs: Print read-only dialog identifiers when true.
+    :param cfg: Validated credential and storage locations.
+    :param db: Idle registration database under the operator registration lock.
+    :param account: Operator-selected label, never a phone number or API token.
+    :param dialogs: List authorized conversations without triggering login when true.
+    :param reauthorize: Require an existing registration before switching its session generation.
+    :raises ValueError: Invalid input, missing label or rejected authorization.
     """
-    from telethon import TelegramClient, errors
+    from .upstream import ProvisioningClient, ReadClient, prompt_phone
 
     if not cfg.api_id:
         raise ValueError("set account.api_id and provision api_hash_file")
-    path = cfg.session(account)
-    path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-    client = TelegramClient(str(path),cfg.api_id,secret(cfg.hash_file))
-    try:
-        if dialogs:
+    row = db.execute("SELECT identity,session_generation FROM accounts WHERE id=?", (account,)).fetchone()
+    if dialogs:
+        if not row:
+            raise ValueError("unknown account")
+        path = cfg.session(account,row["session_generation"])
+        if not path.is_file():
+            raise ValueError("missing registered session")
+        client = ReadClient(cfg,path,row["identity"])
+        try:
             await client.connect()
-            if not await client.is_user_authorized():
-                raise ValueError("account requires authorization")
+            await client.verify()
             async for dialog in client.iter_dialogs():
                 print(json.dumps({"source_id":str(dialog.id),"name":dialog.name},ensure_ascii=False))
-        else:
-            await client.start()
-            identity = await client.get_me()
-            if identity.bot:
-                raise ValueError("a user account is required")
-            # Publish a newly registered label only after releasing the writable session.
+        finally:
             await client.disconnect()
-            with db:
-                old = db.execute("SELECT identity FROM accounts WHERE id=?", (account,)).fetchone()
-                if old and old[0] != identity.id:
-                    raise ValueError("label belongs to another account")
-                db.execute("INSERT OR IGNORE INTO accounts(id,identity) VALUES (?,?)", (account,identity.id))
-                if not db.execute("SELECT 1 FROM accounts WHERE id=?", (account,)).fetchone():
-                    raise ValueError("identity already registered under another label")
-    except errors.RPCError as exc:
-        raise ValueError("account authorization or dialog access failed") from exc
+        return
+
+    if bool(row) != reauthorize:
+        raise ValueError("use --reauthorize only for an existing label")
+    phone = prompt_phone()
+    expected = row["identity"] if row else None
+    generation = uuid.uuid4().hex
+    path = cfg.session(account,generation)
+    path.parent.mkdir(mode=0o700,parents=True,exist_ok=False)
+    try:
+        client = ProvisioningClient(cfg,path,expected)
+        try:
+            user_id = await client.authorize(phone)
+        finally:
+            await client.disconnect()
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError("missing session")
+        # Disconnect flushes SQLite before the pointer becomes visible to the monitor.
+        with db:
+            if row:
+                changed = db.execute("UPDATE accounts SET session_generation=?,state='registered' WHERE id=? AND identity=? AND session_generation IS ?",(generation,account,user_id,row["session_generation"]))
+                if changed.rowcount != 1:
+                    raise PermissionError("registration changed")
+            else:
+                db.execute("INSERT INTO accounts(id,identity,session_generation) VALUES (?,?,?)",(account,user_id,generation))
     finally:
-        await client.disconnect()
+        # Re-read after ambiguous commit failures. Never erase a published session.
+        if not db.execute("SELECT 1 FROM accounts WHERE id=? AND session_generation=?",(account,generation)).fetchone():
+            shutil.rmtree(path.parent)
 
 
 def report(db: sqlite3.Connection) -> dict:
@@ -143,7 +163,11 @@ def run(args: argparse.Namespace) -> None:
             with exclusive(cfg.state/"registration.lock"):
                 known = db.execute("SELECT 1 FROM accounts WHERE id=?", (args.account,)).fetchone()
                 with exclusive(cfg.state/"service.lock") if known or args.action == "account-dialogs" else nullcontext():
-                    asyncio.run(login(cfg,db,args.account,args.action == "account-dialogs"))
+                    from telethon import errors
+                    try:
+                        asyncio.run(login(cfg,db,args.account,args.action == "account-dialogs",getattr(args,"reauthorize",False)))
+                    except (errors.RPCError, EOFError, RuntimeError, KeyboardInterrupt) as exc:
+                        raise ValueError("authorization or dialog access failed") from exc
         elif args.action == "status":
             print(json.dumps(report(db),ensure_ascii=False,indent=2))
         elif args.action == "source-add":

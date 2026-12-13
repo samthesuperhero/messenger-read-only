@@ -1,6 +1,6 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract 0.1.0.** These interfaces are implemented in release 0.1.0. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
+**Consumer contract 0.1.1.** These interfaces are implemented in release 0.1.1. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
 
 ## Connections and authorization
 
@@ -62,7 +62,7 @@ Use an authenticated `GET` on the supplied path. A successful response is HTTP 2
 
 Receiving a callback does not fetch the file. The first authorized GET retrieves it on demand, so the initial response can take longer. Subsequent downloads reuse the cached copy. The operator sets the idle retention period in days (default 60). Once the file has been idle beyond that period, cleanup erases its cached bytes. The same path can fetch it again while the file is available at its source. Listing metadata and receiving duplicate callbacks do not extend retention.
 
-Errors before the binary response starts use the JSON error envelope. HTTP 401 indicates invalid credentials. HTTP 404 covers unknown references and missing subscription access. For an authorized reference, HTTP 410 (`attachment_unavailable`) means the original version is permanently unavailable. HTTP 503 (`attachment_temporarily_unavailable`) permits retry after a temporary source, storage or account failure. A truncated response may be retried using the same path.
+Errors before the binary response starts use the JSON error envelope. HTTP 401 indicates invalid credentials. HTTP 404 covers unknown references and missing subscription access. HTTP 403 (`attachment_transfer_denied`) means the required transfer method is prohibited. Skip automatic retries and report the attachment reference to the operator. For an authorized reference, HTTP 410 (`attachment_unavailable`) means the original version is permanently unavailable. HTTP 503 (`attachment_temporarily_unavailable`) permits retry after a temporary source, storage or account failure. A truncated response may be retried using the same path.
 
 The live feed reports observed changes. Removal notices can lack reliable source attribution. The service may deliver a deletion only when it can associate it with the subscribed source. Live delivery can overlap with a historical scan. A snapshot is an observation, and its arrival order alone cannot establish that it supersedes a live edit or deletion.
 

@@ -19,6 +19,8 @@ python3.14 -m venv .venv
 
 Application source lives in src/messenger_read_only. db.py manages ordered, immutable SQL scripts. events.py owns envelopes, fan-out and backfill jobs. monitor.py owns account sessions and ingestion. http.py serves authorized requests and dispatches callbacks. media.py owns lazy downloads and cleanup. service.py owns process lifetime. cli.py implements operator commands. scripts/lifecycle.py and scripts/config_migration.py own deployment and configuration migration. The host probes under tests/host ship into the deployed release. The contract directory contains definition-only schemas, topology and a sample for consumer projects.
 
+Keep all account clients in upstream.py. With any approved Telethon upgrade review connection handshakes, task ownership, sender dispatch, keepalives, login, updates and borrowed download transports against the pinned code. Exercise tests/test_read_only.py, migration recovery and HTTP denial tests before shipping. Never broaden the allowlist solely to silence an error. Verify with an operator-approved account that monitoring, history and a cross-data-center cache miss preserve unread status and content. Check for unexpected session authorizations separately.
+
 For a local development run use private absolute directories and the example INI. The two shell variables below are the absolute durable state and cache directories created under the current checkout. The CLI interpreter override points the Bash wrapper at the development venv. Run status in a second shell with the same settings.
 
 ```bash

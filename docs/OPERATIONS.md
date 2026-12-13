@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. Installation has not been exercised. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.1 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -13,7 +13,7 @@ The operator chooses the physical checkout path. A release directory name is the
 | /etc/messenger-read-only/config.ini | root:messenger-read-only, parent 0750, file 0640 | Validate candidate configuration before activation. Store nonsecret settings and secret references. |
 | /etc/messenger-read-only/secrets | root:messenger-read-only, directories 0750, files 0640 | Protect telegram-api-hash.secret and per-consumer API and callback credentials. Use separate per-consumer directories and credentials for each direction. Preserve bytes on update. |
 | /var/lib/messenger-read-only/state.sqlite3 | Service account, parent 0750, database and SQLite sidecars 0600 | Durable application state. Back up consistently with SQLite backup facilities. Verify migration ledger and recovery before activating consumers of the schema. |
-| /var/lib/messenger-read-only/sessions | Service account, directories 0700, files 0600 | Each account owns a separate subdirectory with telegram-user.session and associated SQLite sidecars. Exclude from ordinary backups. |
+| /var/lib/messenger-read-only/sessions | Service account, directories 0700, files 0600 | Each account owns a separate subdirectory with telegram-user.session and SQLite sidecars directly for legacy sessions or under a 32-digit lowercase hexadecimal generation directory. Exclude from ordinary backups. |
 | /var/cache/messenger-read-only/attachments | Service account, private directories 0700, files 0600 | Create at provisioning, lazily populate on authorized GET. The startup and hourly sweep erases expired bytes. Keep disposable cache out of durable backups. |
 | /run/messenger-read-only | Service account, 0750 | systemd RuntimeDirectory for ephemeral runtime state. |
 | /var/lib/messenger-read-only-lifecycle | root:root, directories 0700, files 0600 | Maintain manifest.json and state.json. Record config migrations, retained sibling backups, per-run backups, staging and host-test reports. Preserve evidence for pending recovery. |
@@ -57,3 +57,9 @@ The deployment environment is created with `venv --without-pip`. The installer c
 The Linux lifecycle queries the installed RPM owners of its required tools and the SQLite, Python, trust and timezone packages. It obtains full NEVRAs, repository IDs and licenses from the local DNF package inventory. A verbose dry run prints the inventory before provisioning. On the first actual run, or after a change to that exact set, the operator reviews it and confirms approval. The receipt is /var/lib/messenger-read-only-lifecycle/rpm-inventory.txt, owned by root with mode 0600. Uninstall removes it with the lifecycle directory. Missing prerequisites require the operator to supply approved Fedora packages. The application updater does not upgrade the OS.
 
 Account status includes the last successful connection and last observed live event, formatted in Moscow time. A separate service heartbeat is updated at ten-second intervals and cleared on clean shutdown. Read these alongside the unit state after an unclean exit.
+
+## Upgrade to 0.1.1
+
+Before updating, preserve a consistent protected snapshot of the database and corresponding sessions with all writers stopped. Run `./update --verbose` as root in the clean tracking checkout. It fetches and fast-forwards the checkout. Verify readiness and CLI status as in the README. Migration 0004 preserves registered legacy paths. To roll back to 0.1.0 restore its matching pre-upgrade database and sessions while stopped. The old binary rejects migration 0004.
+
+Treat every session generation as a credential. A crash or cleanup error can leave unpublished directories. Successful replacement retains prior files. With all writers stopped, compare account IDs and session_generation in the accounts table against the session tree. Preserve the active directory or legacy file and sidecars for each row. Have the owner review obsolete authorizations separately before retiring inactive files. Local deletion does not revoke access remotely.

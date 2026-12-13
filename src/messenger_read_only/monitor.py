@@ -6,9 +6,10 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 
-from telethon import TelegramClient, events, errors, utils, types
+from telethon import events, errors, utils, types
 
-from .config import Settings, secret
+from .config import Settings
+from .upstream import ReadClient
 from .events import enqueue
 from .logs import log
 
@@ -24,17 +25,20 @@ class Monitor:
         """
         self.cfg = cfg
         self.db = db
-        self.clients: dict[str, TelegramClient] = {}
+        self.clients: dict[str, ReadClient] = {}
 
     async def account(self, account: str) -> None:
         """Connect and observe one provisioned account until shutdown or disconnect.
 
         :param account: Existing label with a private, previously authorized session.
         """
-        path = self.cfg.session(account)
+        registration = self.db.execute("SELECT identity,session_generation FROM accounts WHERE id=?", (account,)).fetchone()
+        if not registration:
+            raise PermissionError("unregistered account")
+        path = self.cfg.session(account,registration["session_generation"])
         if not path.is_file() or not self.cfg.api_id:
             raise ValueError("missing account session or application credentials")
-        client = TelegramClient(str(path), self.cfg.api_id, secret(self.cfg.hash_file), catch_up=True, sequential_updates=True, request_retries=2, connection_retries=2, flood_sleep_threshold=0)
+        client = ReadClient(self.cfg,path,registration["identity"],monitor=True)
 
         async def observe(event, kind: str) -> None:
             """Commit a post only when its account/source pair is actively monitored.
@@ -87,18 +91,15 @@ class Monitor:
                     if len(matches) == 1:
                         enqueue(self.db, account, matches[0], post, "post.deleted")
 
-        client.add_event_handler(created, events.NewMessage())
-        client.add_event_handler(service_post, events.Raw(types=(types.UpdateNewChannelMessage,types.UpdateNewMessage)))
-        client.add_event_handler(edited, events.MessageEdited())
-        client.add_event_handler(deleted, events.MessageDeleted())
         try:
             async with asyncio.timeout(45):
                 await client.connect()
-                if not await client.is_user_authorized():
-                    raise PermissionError("reauthorization required")
-                identity = await client.get_me()
-                if self.db.execute("SELECT identity FROM accounts WHERE id=?", (account,)).fetchone()[0] != identity.id:
-                    raise PermissionError("unexpected session identity")
+                await client.verify()
+            client.add_event_handler(created, events.NewMessage())
+            client.add_event_handler(service_post, events.Raw(types=(types.UpdateNewChannelMessage,types.UpdateNewMessage)))
+            client.add_event_handler(edited, events.MessageEdited())
+            client.add_event_handler(deleted, events.MessageDeleted())
+            client.admit_updates()
             self.clients[account] = client
             self.state(account, "online")
             await client.disconnected
@@ -216,6 +217,6 @@ class Monitor:
             thumb = max(medium.sizes,key=lambda item: utils._photo_size_byte_count(item) or 0,default=None) if msg.photo else None
             if msg.photo and thumb is None:
                 raise FileNotFoundError("attachment unavailable")
-            await client.download_media(msg, file=file, thumb=thumb)
+            await client.fetch_media(msg, file=file, thumb=thumb)
             if row["size"] is not None and file.tell() != row["size"]:
                 raise ConnectionError("incomplete transfer")

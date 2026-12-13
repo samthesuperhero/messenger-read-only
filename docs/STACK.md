@@ -1,6 +1,6 @@
 # Selected stack and approval status
 
-Deploy one systemd service on Fedora Linux 43 x86_64 under the approved release exception. The operator assumes SELinux is disabled. Python asyncio hosts the HTTP and account-monitoring modules. Use standard-library sqlite3 for durable application state. The selected third-party libraries are aiohttp for HTTP and Telethon for user sessions.
+Deploy one systemd service on Fedora Linux 43 x86_64 under the approved release exception. The operator assumes SELinux is disabled. Python asyncio hosts the HTTP and account-monitoring modules. Use standard-library sqlite3 for durable application state. The selected third-party libraries are aiohttp for HTTP and Telethon for user sessions. The RPC policy depends on Telethon 1.46.0 sender and update-loop internals. Other versions fail closed pending review.
 
 The operator approved the Python closure under D012. The active release owns one virtual environment. RPM inventory and production compatibility remain unverified.
 

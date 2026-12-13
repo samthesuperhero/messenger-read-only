@@ -19,6 +19,7 @@ from messenger_read_only.events import enqueue
 from messenger_read_only.http import application, deliver
 from messenger_read_only.media import MediaCache
 from messenger_read_only.monitor import Monitor
+from messenger_read_only.upstream import PolicyDenied
 
 
 class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
@@ -58,6 +59,23 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.db.execute("INSERT INTO consumers VALUES (?,?,?,?,?)",(consumer,hashlib.sha256(consumer.encode()).hexdigest(),"http://127.0.0.1/live","http://127.0.0.1/history",str(self.token_file)))
             self.db.execute("INSERT INTO routes VALUES ('alice','a','10')")
             self.db.execute("INSERT INTO media(id,account,source,post,native,mime) VALUES ('f','a','10',1,'photo:1','image/jpeg')")
+
+    async def test_transfer_denied(self) -> None:
+        """Return a stable neutral error and discard partial bytes on a policy denial."""
+        async def denied(row,writer):
+            """Simulate a denied redirect after partial delivery.
+
+            :param row: Authorized media metadata.
+            :param writer: Temporary cache sink.
+            """
+            writer.write(b"partial")
+            raise PolicyDenied("internal transport details")
+
+        self.cache.fetch = denied
+        response = await self.client.get("/v1/attachments/f",headers={"Authorization":"Bearer alice"})
+        self.assertEqual(response.status,403)
+        self.assertEqual(await response.json(),{"error":{"code":"attachment_transfer_denied","message":"attachment transfer denied"}})
+        self.assertFalse(list(self.cache.root.iterdir()))
 
     async def test_download_lifecycle(self) -> None:
         """Verify authorization on cold and warm caches, concurrent fetch, eviction and refetch."""

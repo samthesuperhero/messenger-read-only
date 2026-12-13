@@ -2,6 +2,8 @@
 
 A single Python service monitors messages through multiple authorized user accounts and delivers creations, edits and observed deletions to subscribed consumers over HTTP. It starts with zero accounts, sources and consumers. Historical scans can be started through the local consumer API or the operator CLI. Attachments download on first access. The default cache retention is 60 idle days.
 
+The upstream client denies unapproved requests, including read receipts, reactions, membership changes and content writes. Only the interactive CLI can log in a user. An authorized attachment download may extend the existing session to the file’s data center.
+
 Consumer developers can start with the [HTTP contract](docs/HTTP.md) and [machine-readable definitions](contract/topology.json). Operators can inspect the [deployment inventory](docs/OPERATIONS.md), [account setup](docs/TELEGRAM-USER.md) and [manual removal procedure](docs/UNINSTALL.md).
 
 ## First operation
@@ -25,7 +27,7 @@ The initial status has `account_count` and `subscription_count` equal to zero. T
 The following examples use literal local account and consumer labels `primary` and `reader`. The variable `source_id` is the signed decimal ID of a conversation accessible to primary. Obtain it from the dialog listing. The example callback ports and paths represent endpoints served by reader. Configure them to match the consumer deployment.
 
 1. Set the application ID and provision the protected application hash as described in [account setup](docs/TELEGRAM-USER.md).
-2. Run the Bash CLI as the runtime user. Register the account interactively. For dialog discovery or reauthorization of an existing session, stop the service briefly so the CLI can own that session.
+2. Run the Bash CLI as the runtime user. Register the account interactively. For dialog discovery or reauthorization of an existing session, stop the service briefly so the CLI can own that session. Enter a phone number starting with `+` and 7–15 digits. For an existing label use `account-add primary --reauthorize` with the same human identity.
 
 ```bash
 cli=/opt/messenger-read-only/current/bin/messenger-read-only

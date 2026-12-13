@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from messenger_read_only.cli import main
 
@@ -35,9 +35,13 @@ class OperatorTests(unittest.TestCase):
                     code = main()
                 return code,out.getvalue(),err.getvalue()
 
-            client = AsyncMock()
-            client.get_me.return_value = SimpleNamespace(id=10,bot=False)
-            with patch("telethon.TelegramClient",return_value=client):
+            user = SimpleNamespace(id=10,bot=False,phone="15555550101")
+            with (patch("sys.stdin.isatty",return_value=True),
+                  patch("getpass.getpass",side_effect=["+15555550101","12345"]),
+                  patch("telethon.TelegramClient.connect"),
+                  patch("telethon.TelegramClient.get_me",side_effect=[None,user]),
+                  patch("telethon.TelegramClient.send_code_request"),
+                  patch("telethon.TelegramClient.sign_in")):
                 self.assertEqual(invoke("account-add","demo")[0],0)
             self.assertEqual(invoke("source-add","demo","-1000000000001","Demo channel")[0],0)
             self.assertEqual(invoke("consumer-set","reader","--live","http://127.0.0.1:9000/live","--history","http://127.0.0.1:9000/history","--api-token-file",str(root/"api.secret"),"--callback-token-file",str(root/"callback.secret"))[0],0)

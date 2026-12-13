@@ -31,9 +31,10 @@ async def test_accounts_and_deletion_scope() -> None:
         class ClientFixture:
             """Mock network I/O alone; retain actual handler registration and event dispatch."""
 
-            def __init__(self, path, *args, **kwargs):
+            def __init__(self, cfg, path, *args, **kwargs):
                 """Identify the account from its isolated session path and allocate its lifetime future.
 
+                :param cfg: Private fixture settings.
                 :param path: Filesystem path owned by this operation.
                 :param args: Parsed command options and operands from the public CLI.
                 :param kwargs: Keyword arguments forwarded to the underlying command or supplied by the fixture caller.
@@ -53,20 +54,21 @@ async def test_accounts_and_deletion_scope() -> None:
             async def connect(self):
                 """Simulate a ready session without upstream I/O."""
 
-            async def get_me(self):
-                """Return the identity bound to this existing account."""
-                return SimpleNamespace(id=identities[self.name])
+            async def verify(self):
+                """Ensure verification precedes registration of every live handler."""
+                assert not self.handlers
+                return identities[self.name]
 
-            async def is_user_authorized(self):
-                """Confirm the fixture account is already authorized."""
-                return True
+            def admit_updates(self):
+                """Require all four handlers before starting catch-up."""
+                assert len(self.handlers) == 4
 
             async def disconnect(self):
                 """Release the lifetime future if shutdown has not already done so."""
                 if not self.disconnected.done():
                     self.disconnected.set_result(None)
 
-        with closing(connect(root/"data.db")) as db, patch("messenger_read_only.monitor.TelegramClient",ClientFixture):
+        with closing(connect(root/"data.db")) as db, patch("messenger_read_only.monitor.ReadClient",ClientFixture):
             migrate(db)
             mon = Monitor(cfg,db)
             with db:

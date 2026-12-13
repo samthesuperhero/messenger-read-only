@@ -97,10 +97,16 @@ class Settings:
         if state.is_relative_to(cache) or cache.is_relative_to(state) or cache == cache.parent:
             raise ValueError("use separate private state and cache directories")
 
-    def session(self, account: str) -> Path:
+    def session(self, account: str, generation: str | None = None) -> Path:
         """Return a private per-account Telethon file path.
 
         :param account: Validated local account label.
+        :param generation: Opaque registration generation or None for legacy sessions.
         :returns: Absolute SQLite session location.
         """
-        return self.state / "sessions" / label(account) / "telegram-user.session"
+        folder = self.state / "sessions" / label(account)
+        if generation is not None:
+            if not re.fullmatch(r"[a-f0-9]{32}",generation):
+                raise ValueError("invalid session generation")
+            folder = folder / generation
+        return folder / "telegram-user.session"

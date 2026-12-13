@@ -15,6 +15,7 @@ from telethon import errors
 from .config import secret
 from .events import job_status, request_job
 from .media import MediaCache
+from .upstream import PolicyDenied
 
 
 # Typed key carrying only the authenticated consumer label through one request.
@@ -122,6 +123,8 @@ def application(db: sqlite3.Connection, cache: MediaCache) -> web.Application:
                         await response.write(chunk)
                     await response.write_eof()
                 return response
+        except PolicyDenied:
+            return problem(403,"attachment_transfer_denied")
         except FileNotFoundError:
             return problem(410,"attachment_unavailable")
         except (OSError,errors.RPCError):
