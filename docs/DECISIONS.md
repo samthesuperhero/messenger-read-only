@@ -103,3 +103,9 @@ Arrival time and local sequence alone cannot establish upstream chronology. Use 
 ## D019 — Operator quick start, 13.12.2026
 
 The operator requested install, update, account, source and consumer commands from the repository directory as root or via sudo. Use a root Bash shell and a session-local shortcut to invoke the installed CLI through runuser. This preserves service ownership of state and sessions and works with a private checkout. Use `./messenger-read-only` under the operator’s chosen directory as requested. No runtime, dependency or deployment change.
+
+## D020 — Existing memberships only, 13.12.2026
+
+The operator approved discovery within one named account and explicitly excluded cross-account search. The daemon owns the only live session and reads existing memberships with the unchanged RPC allowlist. Use private SQLite metadata and refresh tickets to keep the CLI out of session files. Exclude direct messages, inaccessible entities and invitations. Confirm interactive selections even for one match. Require a complete post-selection scan for both registration forms and route grants. Roll back both changes if a combined grant fails.
+
+Keep the default interval at 60 minutes. Suspend collection on observed departures and directory misses, retain registered routes and resume on verified reappearance. Already collected deliveries and cached media keep their existing lifecycle. Unreported departures are detectable only on a subsequent scan. Release 0.1.5 preserves the consumer wire format. No new dependency, feature selection or host path.

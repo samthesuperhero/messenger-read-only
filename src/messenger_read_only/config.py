@@ -137,6 +137,10 @@ class Settings:
         self.days = int(setting("media", "cache_idle_days", "60"))
         self.state = Path(setting("storage", "state", "/var/lib/messenger-read-only"))
         self.cache = Path(setting("storage", "cache", "/var/cache/messenger-read-only/attachments"))
+        # Elapsed minutes between account-local membership scans.
+        self.directory_refresh_minutes = int(setting("account","directory_refresh_minutes","60"))
+        if not 1 <= self.directory_refresh_minutes <= 2147483647:
+            raise ValueError("invalid directory refresh interval")
         self.api_id = int(setting("account", "api_id", "") or 0)
         self.hash_file = Path(setting("account", "api_hash_file", "/etc/messenger-read-only/secrets/telegram-api-hash.secret"))
         if not 1 <= self.port <= 65535 or self.days < 1 or self.api_id < 0 or not all(p.is_absolute() for p in (self.state, self.cache, self.hash_file)):

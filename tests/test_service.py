@@ -55,11 +55,12 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
         with self.db:
             self.db.execute("INSERT INTO accounts(id,identity) VALUES ('a',1)")
-            self.db.execute("INSERT INTO sources VALUES ('a','10','sample')")
+            self.db.execute("INSERT INTO directory VALUES ('a','-10','sample','group','[]')")
+            self.db.execute("INSERT INTO sources VALUES ('a','-10','sample')")
             for consumer in ("alice","bob"):
                 self.db.execute("INSERT INTO consumers VALUES (?,?,?,?,?)",(consumer,hashlib.sha256(consumer.encode()).hexdigest(),"http://127.0.0.1/live","http://127.0.0.1/history",str(self.token_file)))
-            self.db.execute("INSERT INTO routes VALUES ('alice','a','10')")
-            self.db.execute("INSERT INTO media(id,account,source,post,native,mime) VALUES ('f','a','10',1,'photo:1','image/jpeg')")
+            self.db.execute("INSERT INTO routes VALUES ('alice','a','-10')")
+            self.db.execute("INSERT INTO media(id,account,source,post,native,mime) VALUES ('f','a','-10',1,'photo:1','image/jpeg')")
 
     async def test_transfer_denied(self) -> None:
         """Return a stable neutral error and discard partial bytes on a policy denial."""
@@ -103,7 +104,7 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_jobs_and_delivery(self) -> None:
         """Drive scoped job creation, an exact native history snapshot, callback and completion."""
         headers = {"Authorization":"Bearer alice","Idempotency-Key":"example"}
-        data = {"account_id":"a","source_id":"10","depth_days":2}
+        data = {"account_id":"a","source_id":"-10","depth_days":2}
         res = await self.client.post("/v1/backfills",headers=headers,json=data)
         self.assertEqual(res.status,202)
         job = (await res.json())["job_id"]
@@ -112,7 +113,7 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
         conflict = await self.client.post("/v1/backfills",headers=headers,json={**data,"depth_days":3})
         self.assertEqual(conflict.status,409)
         self.assertEqual((await self.client.get("/v1/backfills/"+job,headers={"Authorization":"Bearer bob"})).status,404)
-        msg = types.Message(id=3,peer_id=types.PeerUser(10),message="fixture",date=datetime.fromtimestamp(time.time()-60,timezone.utc))
+        msg = types.Message(id=3,peer_id=types.PeerChat(10),message="fixture",date=datetime.fromtimestamp(time.time()-60,timezone.utc))
 
         async def history(*args,**kwargs):
             """Yield one fixture post in newest-first native format.
@@ -126,9 +127,9 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
         monitor.clients["a"] = SimpleNamespace(iter_messages=history)
         await monitor.scan(self.db.execute("SELECT * FROM jobs").fetchone())
         with self.db:
-            enqueue(self.db,"a","10",3,"post.created",msg)
-            enqueue(self.db,"a","10",3,"post.edited",msg)
-            enqueue(self.db,"a","10",3,"post.deleted")
+            enqueue(self.db,"a","-10",3,"post.created",msg)
+            enqueue(self.db,"a","-10",3,"post.edited",msg)
+            enqueue(self.db,"a","-10",3,"post.deleted")
         received = []
 
         async def accept(request):
@@ -199,15 +200,15 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
         sink = web.Application()
         sink.router.add_post("/{route}",accept)
         async with TestServer(sink) as server:
-            job = request_job(self.db,"alice","a","10",1,"overlap")
-            original = types.Message(id=5,peer_id=types.PeerUser(10),message="original",date=datetime.now(timezone.utc))
-            edited = types.Message(id=5,peer_id=types.PeerUser(10),message="edited",date=original.date)
+            job = request_job(self.db,"alice","a","-10",1,"overlap")
+            original = types.Message(id=5,peer_id=types.PeerChat(10),message="original",date=datetime.now(timezone.utc))
+            edited = types.Message(id=5,peer_id=types.PeerChat(10),message="edited",date=original.date)
             with self.db:
                 self.db.execute("UPDATE consumers SET live=?,history=? WHERE id='alice'",(str(server.make_url("/live")),str(server.make_url("/history"))))
-                enqueue(self.db,"a","10",5,"post.created",original)
-                enqueue(self.db,"a","10",5,"post.edited",edited)
-                enqueue(self.db,"a","10",5,"post.deleted")
-                enqueue(self.db,"a","10",5,"post.snapshot",original,job,"alice")
+                enqueue(self.db,"a","-10",5,"post.created",original)
+                enqueue(self.db,"a","-10",5,"post.edited",edited)
+                enqueue(self.db,"a","-10",5,"post.deleted")
+                enqueue(self.db,"a","-10",5,"post.snapshot",original,job,"alice")
             worker = asyncio.create_task(deliver(self.db,"alice",Policy(callbacks_per_consumer=1)))
             try:
                 async with asyncio.timeout(6):
@@ -231,12 +232,12 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retention_preserves_undelivered(self) -> None:
         """Expire attachment bytes while preserving pending live and historical references."""
-        job = request_job(self.db,"alice","a","10",1,"retention")
-        message = types.Message(id=5,peer_id=types.PeerUser(10),message="media",date=datetime.now(timezone.utc))
+        job = request_job(self.db,"alice","a","-10",1,"retention")
+        message = types.Message(id=5,peer_id=types.PeerChat(10),message="media",date=datetime.now(timezone.utc))
         message.media = types.MessageMediaPhoto(photo=types.Photo(7,123,b"ref",message.date,[types.PhotoSize("x",4,4,7)],1))
         with self.db:
-            enqueue(self.db,"a","10",5,"post.created",message)
-            enqueue(self.db,"a","10",5,"post.snapshot",message,job,"alice")
+            enqueue(self.db,"a","-10",5,"post.created",message)
+            enqueue(self.db,"a","-10",5,"post.snapshot",message,job,"alice")
         row = self.db.execute("SELECT * FROM media WHERE post=5").fetchone()
         async with self.cache.open(row) as reader:
             self.assertEqual(reader.read(),b"example")
@@ -268,7 +269,7 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
         async with TestServer(sink) as server:
             with self.db:
                 self.db.execute("UPDATE consumers SET live=? WHERE id='alice'",(str(server.make_url("/live")),))
-                enqueue(self.db,"a","10",42,"post.deleted")
+                enqueue(self.db,"a","-10",42,"post.deleted")
             for expected in (1,2):
                 with closing(connect(self.root/"state.db")) as db:
                     task = asyncio.create_task(deliver(db,"alice"))

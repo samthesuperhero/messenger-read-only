@@ -1,6 +1,6 @@
 # messenger-read-only
 
-Monitor chats and channels through one or more user accounts. The service sends new posts, edits and observed deletions to local HTTP consumers.
+Monitor groups and channels that your registered user accounts have already joined. The service sends new posts, edits and observed deletions to local HTTP consumers.
 
 ## 1. Install
 
@@ -24,7 +24,7 @@ Expect `{"status":"ready"}`. On a new installation, **skip to step 3**.
 
 ## 2. Update an existing installation
 
-Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-014) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
+Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-015) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
 
 ```bash
 cd ./messenger-read-only
@@ -68,26 +68,41 @@ mro status
 
 Repeat `mro account-add` with a different label for each additional account. For a revoked session, follow the [reauthorization instructions](docs/TELEGRAM-USER.md#provisioning).
 
-## 4. Add chats and channels to monitor
+## 4. Find and monitor a group or channel
 
-List the conversations the account can already access. This briefly pauses monitoring for **all accounts**. Restart the service even if the listing fails.
+Keep the service running. Wait for `mro status` to show `primary` online. Only groups, supergroups and channels this account has already joined are eligible. Archived conversations are included. Direct messages, bots and invitation links are excluded. The service never joins anything.
+
+Search one account by part of a name, exact username, public link or message link. Replace the examples with your own search text. Each command searches the local directory.
 
 ```bash
-systemctl stop messenger-read-only.service
-mro account-dialogs primary
-systemctl start messenger-read-only.service
+mro source-find primary "Новости"
+mro source-find primary "@example_channel"
+mro source-find primary "https://t.me/example_channel"
+mro source-find primary "https://t.me/example_channel/12345"
+mro source-find primary "https://t.me/c/1234567890/12345"
 ```
 
-Copy the conversation’s `source_id`, including any minus sign. The following commands prompt for that ID and a display name. Run them once for each chat or channel. Replace `primary` with the account label you used above.
+To start monitoring, use the same search with `--find`. Choose a number if several conversations match. Check the signed ID, name and account, then answer `y`. Even a single match needs confirmation. Press Enter to cancel.
 
 ```bash
-read -rp 'Chat or channel ID: ' source_id
-read -rp 'Display name: ' source_name
-mro source-add primary "$source_id" "$source_name"
+mro source-add primary --find "Новости"
 mro status
 ```
 
-Monitoring begins without another restart. The service never joins a chat or channel for you.
+The service checks membership again before saving. If the account recently joined a group, refresh its directory and retry. The second command lists all eligible conversations for that account as JSON lines.
+
+```bash
+mro source-refresh primary
+mro account-dialogs primary
+```
+
+For scripts, you can still add a source by signed ID and display name. Include the minus sign. The same live membership check applies.
+
+```bash
+read -rp 'Group or channel ID: ' source_id
+read -rp 'Display name: ' source_name
+mro source-add primary "$source_id" "$source_name"
+```
 
 ## 5. Register a consumer and subscribe it
 
@@ -121,6 +136,12 @@ mro subscribe reader primary "$source_id"
 mro status
 ```
 
+Once `reader` is registered, you can add another source and subscribe the consumer in a single confirmed operation. If either step fails, neither change is saved.
+
+```bash
+mro source-add primary --find "@example_channel" --consumer reader
+```
+
 **Optional history request.** Send the last seven days of available history for the same source. Reuse the key to retry this request. Choose a new key for a separate scan.
 
 ```bash
@@ -133,7 +154,7 @@ Attachments download on first access and expire after 60 idle days by default. T
 
 The upstream client denies unapproved requests, including read receipts, reactions, membership changes and content writes. Only the interactive CLI can log in a user. An authorized attachment download may extend the existing session to the file’s data center.
 
-Release 0.1.4 stages monitored updates in SQLite before dispatch and requests missed changes after verified reconnects. Check `status` for `ingestion_failed`, `pending_updates` and `last_possible_gap`. See [recovery and upgrade guidance](docs/OPERATIONS.md) before applying migration 0007. Backfill can recover accessible snapshots but cannot reconstruct all missed edits or deletions.
+Release 0.1.5 stages monitored updates in SQLite before dispatch and requests missed changes after verified reconnects. Check `status` for `ingestion_failed`, `pending_updates` and `last_possible_gap`. See [recovery and upgrade guidance](docs/OPERATIONS.md) before applying migration 0008. Backfill can recover accessible snapshots but cannot reconstruct all missed edits or deletions.
 
 The service keeps retrying failed callbacks. Inspect blocked work with `delivery-list reader` for the example consumer. Acknowledged payloads expire after 7 days, terminal jobs after 30 days and settled event IDs after at least 90 days by default. Pending work never expires automatically. See [operational controls](docs/OPERATIONS.md) for safe retry, explicit abandonment and configurable resource limits.
 

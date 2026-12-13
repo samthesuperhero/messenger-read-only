@@ -22,7 +22,7 @@ from messenger_read_only.upstream import ReadClient
 
 @pytest.fixture
 def deployment(tmp_path):
-    """Supply a registered account, an initial checkpoint and a private subscription.
+    """Supply a registered account, an initial checkpoint and a group subscription.
 
     :param tmp_path: Disposable test storage.
     :yields: Monitor and app database with one destination.
@@ -43,8 +43,9 @@ def deployment(tmp_path):
         with db:
             db.execute("INSERT INTO accounts(id,identity) VALUES ('a',42)")
             db.execute("INSERT INTO consumers VALUES ('c','fake','live','history','secret')")
-            db.execute("INSERT INTO sources VALUES ('a','10','sample')")
-            db.execute("INSERT INTO routes VALUES ('c','a','10')")
+            db.execute("INSERT INTO sources VALUES ('a','-10','sample')")
+            db.execute("INSERT INTO directory VALUES ('a','-10','sample','group','[]')")
+            db.execute("INSERT INTO routes VALUES ('c','a','-10')")
         yield Monitor(cfg,db)
 
 
@@ -58,13 +59,13 @@ def state(pts):
 
 
 def post(number, text="fixture"):
-    """Build a real serializable message from a monitored private dialog.
+    """Build a real serializable message from a monitored group.
 
     :param number: Post ID.
     :param text: Synthetic message body.
     :returns: Native message instance.
     """
-    return types.Message(id=number,peer_id=types.PeerUser(10),date=state(1).date,message=text)
+    return types.Message(id=number,peer_id=types.PeerChat(10),date=state(1).date,message=text)
 
 
 @asynccontextmanager
@@ -100,6 +101,13 @@ async def online(monitor):
             return None
         if type(request) is rpc.users.GetUsersRequest:
             return [types.User(id=42,access_hash=100,bot=False,is_self=True)]
+        if type(request) is rpc.messages.GetDialogsRequest:
+            assert request.folder_id is None
+            chat = types.Chat(10,"archive",types.ChatPhotoEmpty(),3,state(1).date,1)
+            channel = types.Channel(7,"news",types.ChatPhotoEmpty(),state(1).date,broadcast=True,access_hash=123)
+            dialogs = [types.Dialog(peer,1,0,0,0,0,0,0,types.PeerNotifySettings(),folder_id=1)
+                       for peer in (types.PeerChat(10),types.PeerChannel(7))]
+            return types.messages.Dialogs(dialogs,[],[chat,channel],[])
         if type(request) in (rpc.updates.GetDifferenceRequest,rpc.updates.GetChannelDifferenceRequest):
             return replies.pop(0)
         raise AssertionError(type(request))
@@ -186,14 +194,14 @@ async def test_stage_failure_then_recover(deployment):
                   BEGIN SELECT RAISE(ABORT,'temporary outage'); END""")
     with pytest.raises(IngestionError):
         async with online(deployment) as (client,_):
-            await client._updates_queue.put(types.UpdateShortMessage(11,10,"test",11,1,state(11).date))
+            await client._updates_queue.put(types.UpdateShortChatMessage(11,42,10,"test",11,1,state(11).date))
             await asyncio.wait_for(client.disconnected,2)
     assert report(db)["accounts"][0]["last_possible_gap"]
     assert not db.execute("SELECT 1 FROM inbox").fetchone()
     db.execute("DROP TRIGGER refuse_inbox")
     async with online(deployment) as (client,replies):
         assert client._message_box.session_state()[0]["pts"] == 10
-        service = types.MessageService(id=12,peer_id=types.PeerUser(10),date=state(12).date,action=types.MessageActionPinMessage())
+        service = types.MessageService(id=12,peer_id=types.PeerChat(10),date=state(12).date,action=types.MessageActionPinMessage())
         ignored = types.Message(id=13,peer_id=types.PeerUser(99),date=state(13).date,message="unmonitored")
         replies.append(types.updates.Difference([post(11),service,ignored],[],[],[],[],state(13)))
         await client._handle_auto_reconnect()
@@ -296,7 +304,7 @@ async def test_real_photo_selection(deployment,size):
             await client.verify()
         client.admit_updates()
         with patch.object(client,"get_messages",return_value=msg):
-            row = dict(account="a",source="10",post=11,native="Photo:7",size=4)
+            row = dict(account="a",source="-10",post=11,native="Photo:7",size=4)
             output = io.BytesIO()
             await deployment.fetch(row,output)
             assert output.getvalue() == b"data"

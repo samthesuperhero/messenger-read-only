@@ -20,7 +20,7 @@ systemctl restart messenger-read-only.service
 
 For a new label use `account-add primary` as in the README. At a local terminal enter `+` followed by 7–15 ASCII digits including country code, then the numeric code and any requested two-step password. No spaces or punctuation. Bot tokens and malformed numbers fail before connection. There is no signup or generic login fallback. New accounts appear on the next two-second poll.
 
-To replace a revoked or incorrect session for an existing label, run as root using the same registered human identity. Dialog discovery also requires the service to be stopped.
+To replace a revoked or incorrect session for an existing label, run as root using the same registered human identity. Keep the service running for normal discovery and source registration.
 
 ```bash
 systemctl stop messenger-read-only.service
@@ -30,9 +30,13 @@ systemctl start messenger-read-only.service
 
 A failed attempt preserves the previous registration. Retry with a fresh candidate after correcting the cause. Local cleanup cannot undo a code request or completed login. Review unexpected or superseded authorizations in the owner’s official client, including legacy bot sessions left by earlier versions. Take care to retain the current session. Once sign-in could have succeeded, the CLI warns on failure even if the final authorization result is uncertain. Check local status and review the owner’s active sessions. Never infer remote revocation from local cleanup.
 
+## Membership discovery
+
+The verified daemon client uses the existing messages.GetDialogs permission across all folders. Only full Chat and Channel entities representing active groups, supergroups and broadcast channels qualify. Exclude left, deactivated, migrated, forbidden, minimal and user dialogs. Search uses titles and active handles. Public links select by username and private post links select by marked channel ID. A public preview, invitation or arbitrary ID cannot establish membership. There is no remote username search or invitation import.
+
 ## Strict read-only policy
 
-Daemon and dialog clients never prompt or sign in. The daemon defers update dispatch until the registered human ID matches. The RPC allowlist excludes sending, editing, deleting, reactions, typing, explicit presence changes, view increments, read acknowledgments, joining, leaving, profile changes and logout. Protocol acknowledgments and server observations of connections may still occur.
+The daemon never prompts or signs in. The daemon defers update dispatch until the registered human ID matches. The RPC allowlist excludes sending, editing, deleting, reactions, typing, explicit presence changes, view increments, read acknowledgments, joining, leaving, profile changes and logout. Protocol acknowledgments and server observations of connections may still occur.
 
 An authorized attachment cache miss may require [authorization in another data center](https://core.telegram.org/api/datacenter). The service transfers the existing account authorization for that connection. The secondary sender is restricted to file reads and keepalives after the handshake. CDN redirects and reuploads are blocked.
 

@@ -59,6 +59,14 @@ async def test_accounts_and_deletion_scope() -> None:
                 assert not self.handlers
                 return identities[self.name]
 
+            async def iter_dialogs(self,folder):
+                """Yield one joined group across all folders.
+
+                :param folder: None includes the archive.
+                """
+                assert folder is None
+                yield SimpleNamespace(entity=types.Chat(10,"group",types.ChatPhotoEmpty(),2,None,1))
+
             def admit_updates(self):
                 """Require all four handlers before starting catch-up."""
                 assert len(self.handlers) == 4
@@ -81,8 +89,8 @@ async def test_accounts_and_deletion_scope() -> None:
                     cfg.session(name).parent.mkdir(parents=True)
                     cfg.session(name).touch()
                     db.execute("INSERT INTO accounts(id,identity) VALUES (?,?)",(name,identity))
-                    db.execute("INSERT INTO sources VALUES (?,'10','fixture')",(name,))
-                    db.execute("INSERT INTO routes VALUES ('c',?,'10')",(name,))
+                    db.execute("INSERT INTO sources VALUES (?,'-10','fixture')",(name,))
+                    db.execute("INSERT INTO routes VALUES ('c',?,'-10')",(name,))
             workers = [asyncio.create_task(mon.account(name)) for name in identities]
             try:
                 async with asyncio.timeout(2):
@@ -90,14 +98,14 @@ async def test_accounts_and_deletion_scope() -> None:
                         await asyncio.sleep(0)
                 client = mon.clients["first"]
                 date = datetime.now(timezone.utc)
-                message = types.Message(id=11,peer_id=types.PeerUser(10),date=date,message="fixture")
-                event = SimpleNamespace(chat_id=10,message=message,id=11)
+                message = types.Message(id=11,peer_id=types.PeerChat(10),date=date,message="fixture")
+                event = SimpleNamespace(chat_id=-10,message=message,id=11)
                 await client.handlers[events.NewMessage](event)
                 message.message = "edited fixture"
                 await client.handlers[events.MessageEdited](event)
                 await client.handlers[events.MessageDeleted](SimpleNamespace(chat_id=None,deleted_ids=[11,999]))
                 await mon.clients["second"].handlers[events.MessageDeleted](SimpleNamespace(chat_id=None,deleted_ids=[11]))
-                service = types.MessageService(id=12,peer_id=types.PeerUser(10),date=date,action=types.MessageActionPinMessage())
+                service = types.MessageService(id=12,peer_id=types.PeerChat(10),date=date,action=types.MessageActionPinMessage())
                 await client.handlers[events.Raw](SimpleNamespace(message=service))
                 rows = list(db.execute("SELECT json_extract(body,'$.account_id'),json_extract(body,'$.kind') FROM deliveries ORDER BY rowid"))
                 assert [tuple(row) for row in rows] == [("first",kind) for kind in ("post.created","post.edited","post.deleted","post.created")]

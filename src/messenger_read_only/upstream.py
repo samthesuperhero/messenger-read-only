@@ -14,6 +14,7 @@ from telethon.network.mtprotosender import MTProtoSender
 from telethon.tl.alltlobjects import LAYER
 
 from .config import Settings, secret
+from .directory import revoke
 from .ingestion import Inbox
 from .logs import log
 
@@ -132,7 +133,7 @@ class ReadClient(TelegramClient):
     """Check final RPCs immediately before the pinned sender serializes them.
 
     The update loop starts suspended. The monitor alone releases it after identity
-    verification and handler installation. Dialog and login clients keep it suspended.
+    verification, membership discovery and handler installation. Login clients keep it suspended.
     """
 
     def __init__(self, cfg: Settings, path: Path, expected: int | None, *, monitor: bool = False):
@@ -327,6 +328,7 @@ class ReadClient(TelegramClient):
             originals = {id(item) for item in self._difference_updates}
             updates = [item for item in updates if id(item) not in originals] + self._difference_updates
             self._difference_updates = ()
+        revoke(self.inbox.db,self.inbox.account,chats,updates,self.expected)
         staged = self.inbox.stage(updates)
         await super()._preprocess_updates([],users,chats)
         if staged:
@@ -338,7 +340,7 @@ class ReadClient(TelegramClient):
         """Request account and known monitored channel differences on startup and reconnect."""
         if self.inbox:
             _, channels = self._message_box.session_state()
-            sources = {row[0] for row in self.inbox.db.execute("SELECT source FROM sources WHERE account=?",(self.inbox.account,))}
+            sources = {row[0] for row in self.inbox.db.execute("SELECT source FROM active_sources WHERE account=?",(self.inbox.account,))}
             for channel in channels:
                 if str(utils.get_peer_id(types.PeerChannel(channel))) in sources:
                     if self._mb_entity_cache.get(channel):
@@ -371,6 +373,10 @@ class ReadClient(TelegramClient):
         try:
             async with asyncio.timeout(45):
                 await self.verify()
+                if self.inbox:
+                    # Reconcile the directory promptly after a transport interruption.
+                    with self.inbox.db:
+                        self.inbox.db.execute("UPDATE directory_state SET requested=requested+1 WHERE account=?",(self.inbox.account,))
                 await self.catch_up()
         except Exception as exc:
             if self.inbox:

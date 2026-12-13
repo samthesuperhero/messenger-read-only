@@ -43,6 +43,21 @@ class OperatorTests(unittest.TestCase):
                   patch("telethon.TelegramClient.send_code_request"),
                   patch("telethon.TelegramClient.sign_in")):
                 self.assertEqual(invoke("account-add","demo")[0],0)
+            def verified(db,account):
+                """Publish a synthetic verified directory for the requested account.
+
+                :param db: Active CLI connection.
+                :param account: Operator label selected for registration.
+                """
+                with db:
+                    db.execute("UPDATE runtime SET heartbeat=unixepoch()")
+                    db.execute("UPDATE accounts SET state='online' WHERE id=?",(account,))
+                    db.execute("INSERT OR IGNORE INTO directory VALUES (?,'-1000000000001','Demo','channel','[]')",(account,))
+
+            self.assertEqual(invoke("source-add","demo","-1000000000001","Demo channel")[0],1)
+            refresh = patch("messenger_read_only.directory.request_refresh",verified)
+            refresh.start()
+            self.addCleanup(refresh.stop)
             self.assertEqual(invoke("source-add","demo","-1000000000001","Demo channel")[0],0)
             self.assertEqual(invoke("consumer-set","reader","--live","http://127.0.0.1:9000/live","--history","http://127.0.0.1:9000/history","--api-token-file",str(root/"api.secret"),"--callback-token-file",str(root/"callback.secret"))[0],0)
             self.assertEqual(invoke("subscribe","reader","demo","-1000000000001")[0],0)

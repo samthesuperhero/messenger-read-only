@@ -216,8 +216,6 @@ async def test_untrusted_session_never_admitted(settings,ledger,identity):
           patch.object(ReadClient,"iter_dialogs") as dialogs,patch.object(ReadClient,"add_event_handler") as register,
           patch.object(ReadClient,"admit_updates") as admit):
         with pytest.raises(PermissionError):
-            await login(settings,ledger,"owner",True)
-        with pytest.raises(PermissionError):
             await monitor.account("owner")
         dialogs.assert_not_called()
         register.assert_not_called()
@@ -244,14 +242,14 @@ async def test_replacement_rollback(settings,ledger,capsys):
         with pytest.raises(ValueError):
             await login(settings,ledger,"existing",False)
         with pytest.raises(ValueError):
-            await login(settings,ledger,"unknown",False,True)
+            await login(settings,ledger,"unknown",True)
         prompt.assert_not_called()
     with (patch("messenger_read_only.upstream.prompt_phone",return_value="15555550101"),
           patch.object(ProvisioningClient,"authorize",side_effect=[PermissionError(),43,42,42]),
           patch.object(TelegramClient,"log_out") as logout):
         for _ in range(2):
             with pytest.raises(PermissionError):
-                await login(settings,ledger,"existing",False,True)
+                await login(settings,ledger,"existing",True)
             assert set(old.parent.iterdir()) == {old,prior_wal}
         with pytest.raises(sqlite3.IntegrityError):
             await login(settings,ledger,"duplicate",False)
@@ -259,7 +257,7 @@ async def test_replacement_rollback(settings,ledger,capsys):
         assert "WARNING" in warning and "official client" in warning and "15555550101" not in warning
         assert not list(settings.session("duplicate").parent.iterdir())
         assert ledger.execute("SELECT session_generation FROM accounts").fetchone()[0] is None
-        await login(settings,ledger,"existing",False,True)
+        await login(settings,ledger,"existing",True)
         assert not capsys.readouterr().err
         generation = ledger.execute("SELECT session_generation FROM accounts").fetchone()[0]
         assert generation and settings.session("existing",generation).is_file()

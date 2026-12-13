@@ -13,6 +13,22 @@ from messenger_read_only.db import connect, migrate
 class MigrationTests(unittest.TestCase):
     """Use fixture databases only and verify durability through new connections."""
 
+    def test_membership_upgrade(self):
+        """Upgrade a populated v7 database twice and preserve dormant legacy sources."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for sql in (Path(__file__).parents[1]/"src/messenger_read_only").glob("000[1-7].sql"):
+                (root/sql.name).write_bytes(sql.read_bytes())
+            with closing(connect(root/"data.db")) as db:
+                migrate(db,root)
+                with db:
+                    db.execute("INSERT INTO accounts(id,identity) VALUES ('a',1)")
+                    db.execute("INSERT INTO sources VALUES ('a','-1','legacy')")
+                migrate(db)
+                migrate(db)
+                self.assertEqual(db.execute("SELECT label FROM sources").fetchone()[0],"legacy")
+                self.assertIsNone(db.execute("SELECT * FROM active_sources").fetchone())
+
     def test_race_and_recovery(self) -> None:
         """Race initialization, preserve an operator row and roll back a broken upgrade."""
         with tempfile.TemporaryDirectory() as tmp:

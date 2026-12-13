@@ -1,0 +1,279 @@
+"""Account-local discovery, daemon refresh coordination and verified registration."""
+
+import asyncio
+import json
+import re
+import sys
+import time
+import unicodedata
+
+from .config import stamp
+
+
+class DirectoryError(ValueError):
+    """Operator-safe diagnostic containing no raw upstream error or supplied link."""
+
+
+def departed(entity):
+    """Recognize explicit loss of membership, including replaced basic groups.
+
+    :param entity: Native chat metadata from a dialog or update batch.
+    :returns: True for inaccessible, departed, deactivated or migrated peers.
+    """
+    from telethon import types
+    return isinstance(entity,(types.ChatForbidden,types.ChannelForbidden,types.ChatEmpty)) or (
+        isinstance(entity,(types.Chat,types.Channel)) and
+        (entity.left or getattr(entity,"deactivated",False) or getattr(entity,"migrated_to",None) is not None
+         or getattr(getattr(entity,"banned_rights",None),"view_messages",False))
+    )
+
+
+def revoke(db,account,chats,updates,identity):
+    """Suspend departed sources before processing associated live messages.
+
+    :param db: Daemon ledger, idle before this synchronous transaction.
+    :param account: Verified account label.
+    :param chats: Native chat metadata accompanying the live batch.
+    :param updates: Ordered batch, including participant removals when available.
+    :param identity: Verified human ID, so other users leaving never remove a source.
+    """
+    from telethon import types, utils
+    removed = {str(utils.get_peer_id(entity)) for entity in chats if departed(entity)}
+    for update in updates:
+        if isinstance(update,types.UpdateChatParticipantDelete) and update.user_id==identity:
+            removed.add(str(utils.get_peer_id(types.PeerChat(update.chat_id))))
+        if isinstance(update,types.UpdateChannelParticipant) and update.user_id==identity:
+            member = update.new_participant
+            if member is None or isinstance(member,types.ChannelParticipantLeft) or getattr(member,"left",False):
+                removed.add(str(utils.get_peer_id(types.PeerChannel(update.channel_id))))
+        if isinstance(update,(types.UpdateNewMessage,types.UpdateNewChannelMessage)):
+            message = update.message
+            if isinstance(message,types.MessageService) and isinstance(message.action,types.MessageActionChatDeleteUser) and message.action.user_id==identity:
+                removed.add(str(utils.get_peer_id(message.peer_id)))
+    if removed:
+        with db:
+            db.executemany("DELETE FROM directory WHERE account=? AND source=?",[(account,source) for source in removed])
+            db.execute("UPDATE directory_state SET revoked=revoked+1 WHERE account=?",(account,))
+
+
+async def refresh(db,account,client):
+    """Replace one complete directory without holding a transaction during network I/O.
+
+    :param db: Daemon ledger. A failed scan leaves the prior snapshot intact.
+    :param account: Label verified by the caller before discovery.
+    :param client: Existing guarded account connection, including archived dialogs.
+    :returns: False if a departure invalidated this scan.
+    """
+    from telethon import types, utils
+    with db:
+        db.execute("INSERT OR IGNORE INTO directory_state(account) VALUES (?)",(account,))
+        ticket,revoked = db.execute("SELECT requested,revoked FROM directory_state WHERE account=?",(account,)).fetchone()
+    rows = {}
+    async with asyncio.timeout(120):
+        async for dialog in client.iter_dialogs(folder=None):
+            entity = dialog.entity
+            if not isinstance(entity,(types.Chat,types.Channel)) or departed(entity) or getattr(entity,"min",False):
+                continue
+            if isinstance(entity,types.Chat):
+                kind = "group"
+            elif entity.megagroup or entity.gigagroup:
+                kind = "supergroup"
+            elif entity.broadcast:
+                kind = "channel"
+            else:
+                continue
+            source = str(utils.get_peer_id(entity))
+            names = [entity.username] if getattr(entity,"username",None) else []
+            names.extend(u.username for u in getattr(entity,"usernames",None) or () if u.active and u.username not in names)
+            rows[source] = (account,source,entity.title,kind,json.dumps(names))
+    with db:
+        changed = db.execute("UPDATE directory_state SET completed=?,checked=? WHERE account=? AND revoked=?",
+                             (ticket,time.time(),account,revoked))
+        if not changed.rowcount:
+            return False
+        db.execute("DELETE FROM directory WHERE account=?",(account,))
+        db.executemany("INSERT INTO directory VALUES (?,?,?,?,?)",rows.values())
+    return True
+
+
+async def maintain(db,account,client,minutes):
+    """Handle operator tickets and scheduled refreshes until disconnection.
+
+    :param db: Shared daemon connection after initial discovery.
+    :param account: Registered label for this worker only.
+    :param client: Verified running client used for all reads.
+    :param minutes: Positive interval between successful scans.
+    """
+    due = time.monotonic()+minutes*60
+    while True:
+        await asyncio.sleep(1)
+        if time.monotonic() >= due or db.execute("SELECT 1 FROM directory_state WHERE account=? AND requested>completed",(account,)).fetchone():
+            due = time.monotonic()+minutes*60 if await refresh(db,account,client) else 0
+
+
+def online(db,account):
+    """Require a running service and an online verified identity for registration.
+
+    :param db: CLI ledger.
+    :param account: One explicitly selected account label.
+    """
+    if not db.execute("SELECT 1 FROM accounts,runtime WHERE id=? AND state='online' AND heartbeat>?",(account,time.time()-30)).fetchone():
+        raise DirectoryError("Account unavailable. Check service and account status.")
+
+
+def request_refresh(db,account):
+    """Wait for a complete scan started after this request, never opening a session.
+
+    :param db: CLI ledger, unlocked between short polling reads.
+    :param account: Single online label.
+    :raises DirectoryError: No fresh result before timeout or account unavailable.
+    """
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        online(db,account)
+        ticket = db.execute("UPDATE directory_state SET requested=requested+1 WHERE account=? RETURNING requested",(account,)).fetchone()
+        if not ticket:
+            raise DirectoryError("Directory unavailable. Check account status.")
+    deadline = time.monotonic()+130
+    while time.monotonic()<deadline:
+        online(db,account)
+        if db.execute("SELECT 1 FROM directory_state WHERE account=? AND completed>=?",(account,ticket[0])).fetchone():
+            return
+        time.sleep(0.2)
+    raise DirectoryError("Directory refresh timed out. No registration made.")
+
+
+def selector(query):
+    """Parse local text, exact handles and public or private post links without URL access.
+
+    :param query: Operator search string, or None to list the account.
+    :returns: Selector category and normalized search value.
+    """
+    if query is None:
+        return "title",""
+    value = query.strip().casefold()
+    if not value:
+        raise DirectoryError("Enter a name, username or message link.")
+    if re.match(r"^(?:https?://)?(?:www\.)?t\.me/",value):
+        path = re.split(r"[?#]",value,maxsplit=1)[0].rstrip("/").split("t.me/",1)[1]
+        if path.startswith(("+","joinchat/")) or path == "joinchat":
+            raise DirectoryError("Invitation links are unsupported. Search by conversation name.")
+        private = re.fullmatch(r"c/([1-9][0-9]{0,11})/[1-9][0-9]*",path)
+        if private:
+            return "source",str(-1000000000000-int(private[1]))
+        public = re.fullmatch(r"([a-z][a-z0-9_]*)(?:/[1-9][0-9]*)?",path)
+        if not public:
+            raise DirectoryError("Unsupported link. Search by conversation name.")
+        return "username",public[1]
+    if value.startswith("@"):
+        if not re.fullmatch(r"@[a-z][a-z0-9_]*",value):
+            raise DirectoryError("Invalid username.")
+        return "username",value[1:]
+    if "://" in value:
+        raise DirectoryError("Unsupported link. Search by conversation name.")
+    return "title",value
+
+
+def search(db,account,query):
+    """Find eligible entries locally without searching other identities.
+
+    :param db: CLI ledger containing the last complete snapshot.
+    :param account: Required registered label.
+    :param query: Search expression or None for all eligible dialogs.
+    :returns: Stable numbered candidates with signed IDs and monitoring flags.
+    """
+    mode,value = selector(query)
+    state = db.execute("SELECT checked FROM directory_state WHERE account=?",(account,)).fetchone()
+    if not state or not state[0]:
+        raise DirectoryError("Directory not ready. Check account status and run source-refresh.")
+    matches = []
+    for row in db.execute("""SELECT d.*,s.source IS NOT NULL AS monitored FROM directory d
+                             LEFT JOIN sources s USING(account,source) WHERE d.account=? ORDER BY title,source""",(account,)):
+        names = json.loads(row["usernames"])
+        if (mode=="source" and value==row["source"] or
+            mode=="title" and value in row["title"].casefold() or
+            mode!="source" and value in [name.casefold() for name in names]):
+            matches.append(dict(source_id=row["source"],name=row["title"],kind=row["kind"],usernames=names,monitored=bool(row["monitored"])))
+    return matches
+
+
+def display(value):
+    """Make an untrusted title or username safe for a single terminal line.
+
+    :param value: Native text that may include escape sequences or bidi controls.
+    :returns: Printable text without formatting controls.
+    """
+    return "".join(c if c.isprintable() and unicodedata.category(c)!="Cf" else "?" for c in value)
+
+
+def choose(db,account,query,interactive,consumer=None):
+    """Show scoped matches and optionally require an explicit selection and confirmation.
+
+    :param db: CLI ledger.
+    :param account: Selected label.
+    :param query: Local search expression.
+    :param interactive: Require confirmation before returning a candidate.
+    :param consumer: Optional destination included in the confirmation.
+    :returns: Selected candidate or None for listing only.
+    """
+    matches = search(db,account,query)
+    checked = db.execute("SELECT checked FROM directory_state WHERE account=?",(account,)).fetchone()[0]
+    print(f"Account {account}   Directory {stamp(checked)} MSK   Matches {len(matches)}")
+    if not matches:
+        raise DirectoryError("No matching membership. The service cannot join conversations. Check membership in the official client and run source-refresh.")
+    print(" #  TYPE         SOURCE ID         MONITORED  NAME / USERNAMES")
+    for i,item in enumerate(matches,1):
+        handles = " ".join("@"+display(name) for name in item["usernames"])
+        print(f"{i:2}  {item['kind']:<11}  {item['source_id']:<16}  {'YES' if item['monitored'] else 'NO':<9}  {display(item['name'])} {handles}")
+    if not interactive:
+        return None
+    if not sys.stdin.isatty():
+        raise DirectoryError("Interactive registration requires a terminal.")
+    index = "1" if len(matches)==1 else input("Select number (0 cancels): ").strip()
+    if not index.isdecimal() or len(index)>9 or not 1<=int(index)<=len(matches):
+        raise DirectoryError("Selection cancelled or invalid.")
+    item = matches[int(index)-1]
+    grant = f" and grant access to {consumer}" if consumer else ""
+    if input(f"Monitor #{index} {display(item['name'])} ({item['source_id']}) on {account}{grant}? [y/N] ").strip().casefold() not in ("y","yes"):
+        raise DirectoryError("Cancelled.")
+    return item
+
+
+def register(db,args):
+    """Recheck membership after selection and atomically persist the source and optional route.
+
+    :param db: CLI ledger. Never hold a write lock during prompts or upstream reads.
+    :param args: Parsed source-add or subscribe options scoped to one account.
+    """
+    account = args.account
+    adding = args.action=="source-add"
+    selected = None
+    if adding and args.find is not None:
+        if args.source is not None or args.name is not None:
+            raise DirectoryError("Use either --find or a signed ID and display name.")
+        selected = choose(db,account,args.find,True,args.consumer)
+        source,name = selected["source_id"],selected["name"]
+    else:
+        if adding and (args.source is None or not args.name or not args.name.strip()):
+            raise DirectoryError("Supply a signed ID and display name or use --find.")
+        source = str(args.source)
+        if adding:
+            name = args.name
+    request_refresh(db,account)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        online(db,account)
+        row = db.execute("SELECT * FROM directory WHERE account=? AND source=?",(account,source)).fetchone()
+        if not row:
+            raise DirectoryError("Not a current group or channel membership. No changes made.")
+        if selected and (row["title"],row["kind"],json.loads(row["usernames"])) != (name,selected["kind"],selected["usernames"]):
+            raise DirectoryError("Conversation details changed. Search and confirm again.")
+        if adding:
+            db.execute("INSERT INTO sources VALUES (?,?,?) ON CONFLICT(account,source) DO UPDATE SET label=excluded.label",(account,source,name))
+        elif not db.execute("SELECT 1 FROM sources WHERE account=? AND source=?",(account,source)).fetchone():
+            raise DirectoryError("Register this source before subscribing.")
+        if args.consumer:
+            if not db.execute("SELECT 1 FROM consumers WHERE id=?",(args.consumer,)).fetchone():
+                raise DirectoryError("Unknown consumer. No changes made.")
+            db.execute("INSERT OR IGNORE INTO routes VALUES (?,?,?)",(args.consumer,account,source))
+    print(f"Monitoring {source} on {account}." + (f" Subscribed {args.consumer}." if args.consumer else ""))

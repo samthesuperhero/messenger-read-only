@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from telethon import events, errors, utils, types
 
 from .config import Settings, source_id
+from .directory import maintain, refresh
 from .ingestion import Inbox, IngestionError
 from .upstream import ReadClient
 from .events import enqueue
@@ -49,7 +50,7 @@ class Monitor:
             :param kind: Selected consumer event name for this observation.
             """
             source = str(event.chat_id)
-            if self.db.execute("SELECT 1 FROM sources WHERE account=? AND source=?", (account,source)).fetchone():
+            if self.member(account,source):
                 with self.db:
                     enqueue(self.db, account, source, event.id, kind, event.message)
 
@@ -68,7 +69,7 @@ class Monitor:
             message = update.message
             if isinstance(message, types.MessageService):
                 source = str(utils.get_peer_id(message.peer_id))
-                if self.db.execute("SELECT 1 FROM sources WHERE account=? AND source=?", (account,source)).fetchone():
+                if self.member(account,source):
                     with self.db:
                         enqueue(self.db,account,source,message.id,"post.created",message)
 
@@ -89,14 +90,16 @@ class Monitor:
                     if event.chat_id is None:
                         matches = [row[0] for row in self.db.execute("SELECT source FROM posts WHERE account=? AND post=?", (account,post)) if utils.resolve_id(int(row[0]))[1].__name__ != "PeerChannel"]
                     else:
-                        matches = [row[0] for row in self.db.execute("SELECT source FROM sources WHERE account=? AND source=?", (account,str(event.chat_id)))]
-                    if len(matches) == 1:
+                        matches = [row[0] for row in self.db.execute("SELECT source FROM active_sources WHERE account=? AND source=?", (account,str(event.chat_id)))]
+                    if len(matches) == 1 and self.member(account,matches[0]):
                         enqueue(self.db, account, matches[0], post, "post.deleted")
 
         try:
             async with asyncio.timeout(45):
                 await client.connect()
                 await client.verify()
+            # No live batch can race startup until admit_updates releases the queue.
+            await refresh(self.db,account,client)
             inbox = client.inbox = Inbox(self.db,account)
             client.add_event_handler(inbox.guard(created), events.NewMessage())
             client.add_event_handler(inbox.guard(service_post), events.Raw(types=(types.UpdateNewChannelMessage,types.UpdateNewMessage)))
@@ -106,7 +109,16 @@ class Monitor:
             client.admit_updates()
             self.clients[account] = client
             self.state(account, "online")
-            await client.wait_for_disconnect()
+            workers = (asyncio.create_task(client.wait_for_disconnect()),
+                       asyncio.create_task(maintain(self.db,account,client,self.cfg.directory_refresh_minutes)))
+            try:
+                done,_ = await asyncio.wait(workers,return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                for task in workers:
+                    task.cancel()
+                await asyncio.gather(*workers,return_exceptions=True)
             if client.unfinished_batch():
                 raise IngestionError("unfinished live batch")
         finally:
@@ -163,6 +175,15 @@ class Monitor:
                         workers[account] = group.create_task(self.supervise(account))
                 await asyncio.sleep(2)
 
+    def member(self,account: str,source: str) -> bool:
+        """Check the most recent verified account snapshot before upstream reads.
+
+        :param account: Client owner.
+        :param source: Signed conversation identifier.
+        :returns: Whether registration and current directory entry both exist.
+        """
+        return bool(self.db.execute("SELECT 1 FROM active_sources WHERE account=? AND source=?",(account,source)).fetchone())
+
     async def scan(self, job: sqlite3.Row) -> None:
         """Read one descending page and commit each snapshot with its restart cursor.
 
@@ -177,10 +198,16 @@ class Monitor:
         client = self.clients.get(job["account"])
         if client is None:
             return
+        if not self.member(job["account"],job["source"]):
+            with self.db:
+                self.db.execute("UPDATE jobs SET failure='source_unavailable' WHERE id=?", (job["id"],))
+            return
         count = 0
         lower = job["upper"] - 86400 * job["depth"]
         async with asyncio.timeout(60):
             async for message in client.iter_messages(source, offset_date=datetime.fromtimestamp(math.ceil(job["upper"]),timezone.utc) if not job["cursor"] else None, offset_id=job["cursor"], limit=64):
+                if not self.member(job["account"],job["source"]):
+                    return
                 if message.date.timestamp() < lower:
                     break
                 with self.db:
@@ -244,7 +271,7 @@ class Monitor:
     async def fetch(self, row: sqlite3.Row, file) -> None:
         """Fetch the exact media revision through its owning session into an open private file.
 
-        :raises FileNotFoundError: The source post or expected media version disappeared.
+        :raises FileNotFoundError: Membership, source post or expected media version disappeared.
         :raises ConnectionError: Account currently unavailable.
 
         :param row: Attachment record containing the exact source, post and media identity.
@@ -253,10 +280,12 @@ class Monitor:
         client = self.clients.get(row["account"])
         if client is None:
             raise ConnectionError("account unavailable")
+        if not self.member(row["account"],row["source"]):
+            raise FileNotFoundError("attachment unavailable")
         async with asyncio.timeout(600):
             msg = await client.get_messages(int(row["source"]), ids=row["post"])
             medium = (msg.photo or msg.document) if msg else None
-            if not medium or f"{type(medium).__name__}:{medium.id}" != row["native"]:
+            if not self.member(row["account"],row["source"]) or not medium or f"{type(medium).__name__}:{medium.id}" != row["native"]:
                 raise FileNotFoundError("attachment unavailable")
             # A photo may have both still and video renditions. Request the largest still
             # explicitly so the advertised image size and MIME match the bytes served.

@@ -71,7 +71,7 @@ class Inbox:
             peer = update.message.peer_id
         else:
             return False
-        return bool(peer and self.db.execute("SELECT 1 FROM sources WHERE account=? AND source=?",
+        return bool(peer and self.db.execute("SELECT 1 FROM active_sources WHERE account=? AND source=?",
                                             (self.account,str(utils.get_peer_id(peer)))).fetchone())
 
     def stage(self, updates) -> bool:

@@ -58,6 +58,10 @@ async def test_download_peak(tmp_path,accounts,files,ceiling):
         migrate(db)
         monitor = Monitor(None,db)
         for i in range(accounts):
+            with db:
+                db.execute("INSERT INTO accounts(id,identity) VALUES (?,?)",(str(i),i+1))
+                db.execute("INSERT INTO sources VALUES (?,'-10','group')",(str(i),))
+                db.execute("INSERT INTO directory VALUES (?,'-10','sample','group','[]')",(str(i),))
             monitor.clients[str(i)] = SimpleNamespace(get_messages=message,fetch_media=fetch_media)
         cache = MediaCache(tmp_path/"cache",db,60,monitor.fetch)
 
@@ -67,7 +71,7 @@ async def test_download_peak(tmp_path,accounts,files,ceiling):
             :param index: Zero-based request number determining file and owner.
             """
             number = index % files + 1
-            row = dict(account=str((number-1)%accounts),id=str(number),post=number,source="10",native=f"SimpleNamespace:{number}",size=1)
+            row = dict(account=str((number-1)%accounts),id=str(number),post=number,source="-10",native=f"SimpleNamespace:{number}",size=1)
             async with cache.open(row) as stream:
                 assert stream.read() == b"x"
 

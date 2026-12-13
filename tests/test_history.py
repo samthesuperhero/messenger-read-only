@@ -27,6 +27,8 @@ def register(db,source):
         db.execute("INSERT OR IGNORE INTO accounts(id,identity) VALUES ('a',42)")
         db.execute("INSERT OR IGNORE INTO consumers VALUES ('c','hash','live','history','secret')")
         db.execute("INSERT INTO sources VALUES ('a',?,'name')",(source,))
+        if source.startswith("-"):
+            db.execute("INSERT INTO directory VALUES ('a',?,'name','group','[]')",(source,))
         db.execute("INSERT INTO routes VALUES ('c','a',?)",(source,))
     return request_job(db,"c","a",source,2,source)
 
@@ -56,17 +58,17 @@ async def test_bad_legacy_jobs(tmp_path):
         :param kwargs: Pagination arguments.
         :yields: No results for the healthy empty source.
         """
-        if source == 10:
+        if source == -10:
             raise struct.error("fixture")
-        if source == 11:
+        if source == -11:
             raise OverflowError("fixture")
-        assert source == 12
+        assert source == -12
         for item in ():
             yield item
 
     with closing(connect(tmp_path/"state.db")) as db:
         migrate(db)
-        jobs = [register(db,s) for s in (str(2**84),"10","11","12")]
+        jobs = [register(db,s) for s in (str(2**84),"-10","-11","-12")]
         monitor = Monitor(None,db)
         monitor.clients["a"] = SimpleNamespace(iter_messages=history)
         task = asyncio.create_task(monitor.history())
@@ -103,18 +105,18 @@ async def test_page_resume(tmp_path,stop,total):
         :param limit: Maximum page length.
         :yields: Synthetic descending messages.
         """
-        assert source == 10 and limit == 64
+        assert source == -10 and limit == 64
         assert (offset_date is None) == bool(offset_id)
         offsets.append(offset_id)
         first = offset_id-1 if offset_id else total
         for index in range(min(first,limit)):
             if not offset_id and index == stop:
                 raise ConnectionError("interrupted")
-            yield types.Message(id=first-index,peer_id=types.PeerUser(10),date=instant,message="post")
+            yield types.Message(id=first-index,peer_id=types.PeerChat(10),date=instant,message="post")
 
     with closing(connect(path)) as db:
         migrate(db)
-        register(db,"10")
+        register(db,"-10")
         monitor = Monitor(None,db)
         monitor.clients["a"] = SimpleNamespace(iter_messages=history)
         page = monitor.scan(db.execute("SELECT * FROM jobs").fetchone())

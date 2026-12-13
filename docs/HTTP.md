@@ -1,8 +1,8 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract 0.1.4.** These interfaces are implemented in release 0.1.4. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
+**Consumer contract 0.1.5.** These interfaces are implemented in release 0.1.5. Paths, field names and mock values in the examples are literal. All example IDs, message content and filenames are synthetic. Treat real IDs as opaque strings.
 
-Contract 0.1.4 extends the 0.1 envelope. Existing endpoint paths, payload shape, event ID calculation and retry bytes are unchanged. Both delivery endpoints may receive older envelopes indefinitely while pending work drains. Implement [reconciliation](#reconcile-a-post) before using callbacks to update a current-state view.
+Contract 0.1.5 retains the 0.1 envelope and the ordering fields introduced in 0.1.4. Collection requires a current source membership. Existing queued callbacks can still arrive after collection stops. Existing endpoint paths, payload shape, event ID calculation and retry bytes are unchanged. Both delivery endpoints may receive older envelopes indefinitely while pending work drains. Implement [reconciliation](#reconcile-a-post) before using callbacks to update a current-state view.
 
 ## Connections and authorization
 

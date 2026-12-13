@@ -16,6 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .config import Settings, callback, label, secret, source_id, stamp
+from . import directory
 from .db import connect, migrate
 from .events import job_status, request_job
 from .maintenance import failures, resolve, storage
@@ -40,12 +41,17 @@ def parser() -> argparse.ArgumentParser:
     register = subs.add_parser("account-add",help="interactively authorize an existing user account")
     register.add_argument("account",type=label)
     register.add_argument("--reauthorize",action="store_true",help="explicitly replace an existing registration after identity verification")
-    source = subs.add_parser("source-add",help="monitor a source accessible to the account")
+    source = subs.add_parser("source-add",help="monitor an existing group or channel membership")
     source.add_argument("account",type=label)
-    source.add_argument("source",type=source_id,help="signed source ID from account-dialogs")
-    source.add_argument("name",help="operator display name")
-    dialogs = subs.add_parser("account-dialogs",help="list accessible sources; stop the service first")
-    dialogs.add_argument("account",type=label)
+    source.add_argument("source",nargs="?",type=source_id,help="signed ID from account-dialogs")
+    source.add_argument("name",nargs="?",help="operator display name")
+    source.add_argument("--find",help="select by name, @username or message link")
+    source.add_argument("--consumer",type=label,help="also grant this consumer access")
+    for command in ("account-dialogs","source-find","source-refresh"):
+        action = subs.add_parser(command,help="read or refresh one account's membership directory")
+        action.add_argument("account",type=label)
+        if command=="source-find":
+            action.add_argument("query",help="name, @username or message link")
     dest = subs.add_parser("consumer-set",help="create or rotate a consumer registration")
     dest.add_argument("consumer",type=label)
     for name in ("live","history"):
@@ -63,37 +69,20 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
-async def login(cfg: Settings, db: sqlite3.Connection, account: str, dialogs: bool, reauthorize: bool = False) -> None:
-    """Read dialogs from a verified identity or publish an isolated user session.
+async def login(cfg: Settings, db: sqlite3.Connection, account: str, reauthorize: bool = False) -> None:
+    """Publish an isolated user session.
 
     :param cfg: Validated credential and storage locations.
     :param db: Idle registration database under the operator registration lock.
     :param account: Operator-selected label, never a phone number or API token.
-    :param dialogs: List authorized conversations without triggering login when true.
     :param reauthorize: Require an existing registration before switching its session generation.
     :raises ValueError: Invalid input, missing label or rejected authorization.
     """
-    from .upstream import ProvisioningClient, ReadClient, prompt_phone
+    from .upstream import ProvisioningClient, prompt_phone
 
     if not cfg.api_id:
         raise ValueError("set account.api_id and provision api_hash_file")
     row = db.execute("SELECT identity,session_generation FROM accounts WHERE id=?", (account,)).fetchone()
-    if dialogs:
-        if not row:
-            raise ValueError("unknown account")
-        path = cfg.session(account,row["session_generation"])
-        if not path.is_file():
-            raise ValueError("missing registered session")
-        client = ReadClient(cfg,path,row["identity"])
-        try:
-            await client.connect()
-            await client.verify()
-            async for dialog in client.iter_dialogs():
-                print(json.dumps({"source_id":str(dialog.id),"name":dialog.name},ensure_ascii=False))
-        finally:
-            await client.disconnect()
-        return
-
     if bool(row) != reauthorize:
         raise ValueError("use --reauthorize only for an existing label")
     phone = prompt_phone()
@@ -142,7 +131,8 @@ def report(db: sqlite3.Connection) -> dict:
         heartbeat = db.execute("SELECT heartbeat FROM runtime WHERE singleton=1").fetchone()[0]
         accounts = []
         for row in db.execute("SELECT id,state,connected_at,observed_at,gap_at,(SELECT count(*) FROM inbox WHERE account=accounts.id) AS staged FROM accounts ORDER BY id"):
-            accounts.append(dict(id=row["id"],state=row["state"],last_connected=stamp(row["connected_at"]) if row["connected_at"] else None,last_live_event=stamp(row["observed_at"]) if row["observed_at"] else None,
+            snapshot = db.execute("SELECT checked FROM directory_state WHERE account=?",(row["id"],)).fetchone()
+            accounts.append(dict(directory_checked=stamp(snapshot[0]) if snapshot and snapshot[0] else None,id=row["id"],state=row["state"],last_connected=stamp(row["connected_at"]) if row["connected_at"] else None,last_live_event=stamp(row["observed_at"]) if row["observed_at"] else None,
                                  pending_updates=row["staged"],last_possible_gap=stamp(row["gap_at"]) if row["gap_at"] else None))
         return {
             "reported_at":stamp(time.time()),
@@ -150,7 +140,7 @@ def report(db: sqlite3.Connection) -> dict:
             "account_count":db.execute("SELECT count(*) FROM accounts").fetchone()[0],
             "subscription_count":db.execute("SELECT count(*) FROM sources").fetchone()[0],
             "accounts":accounts,
-            "sources":[dict(row) for row in db.execute("SELECT * FROM sources ORDER BY account,source")],
+            "sources":[dict(row) for row in db.execute("SELECT s.*,d.source IS NOT NULL AS member_at_last_check FROM sources s LEFT JOIN directory d USING(account,source) ORDER BY account,source")],
             "consumers":[row[0] for row in db.execute("SELECT id FROM consumers ORDER BY id")],
             "routes":[dict(row) for row in db.execute("SELECT * FROM routes ORDER BY consumer,account,source")],
             "jobs":[job_status(db,*row) for row in db.execute("SELECT consumer,id FROM jobs")],
@@ -179,18 +169,26 @@ def run(args: argparse.Namespace) -> None:
             from .locks import exclusive
             with exclusive(cfg.state/"service.lock"):
                 asyncio.run(serve(cfg,db))
-        elif args.action in ("account-add","account-dialogs"):
+        elif args.action=="account-dialogs":
+            for item in directory.search(db,args.account,None):
+                print(json.dumps(item,ensure_ascii=False))
+        elif args.action=="source-find":
+            directory.choose(db,args.account,args.query,False)
+        elif args.action=="source-refresh":
+            directory.request_refresh(db,args.account)
+            print(f"Refreshed {args.account}.")
+        elif args.action=="account-add":
             from .locks import exclusive
             # New unpublished accounts may be registered live. Existing sessions require exclusive maintenance.
             from contextlib import nullcontext
             with exclusive(cfg.state/"registration.lock"):
                 known = db.execute("SELECT 1 FROM accounts WHERE id=?", (args.account,)).fetchone()
-                with exclusive(cfg.state/"service.lock") if known or args.action == "account-dialogs" else nullcontext():
+                with exclusive(cfg.state/"service.lock") if known else nullcontext():
                     from telethon import errors
                     try:
-                        asyncio.run(login(cfg,db,args.account,args.action == "account-dialogs",getattr(args,"reauthorize",False)))
+                        asyncio.run(login(cfg,db,args.account,args.reauthorize))
                     except (errors.RPCError, EOFError, RuntimeError, KeyboardInterrupt) as exc:
-                        raise ValueError("authorization or dialog access failed") from exc
+                        raise ValueError("authorization failed") from exc
         elif args.action == "status":
             print(json.dumps(report(db),ensure_ascii=False,indent=2))
         elif args.action == "delivery-list":
@@ -203,9 +201,8 @@ def run(args: argparse.Namespace) -> None:
             with exclusive(cfg.state/"service.lock"):
                 resolve(db,args.consumer,args.event,True)
             print("delivery abandoned")
-        elif args.action == "source-add":
-            with db:
-                db.execute("INSERT INTO sources VALUES (?,?,?) ON CONFLICT(account,source) DO UPDATE SET label=excluded.label", (args.account,str(args.source),args.name))
+        elif args.action in ("source-add","subscribe"):
+            directory.register(db,args)
         elif args.action == "consumer-set":
             api = secret(args.api_token_file)
             outbound = secret(args.callback_token_file)
@@ -213,9 +210,6 @@ def run(args: argparse.Namespace) -> None:
                 raise ValueError("use distinct API and callback credentials")
             with db:
                 db.execute("INSERT INTO consumers VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash,live=excluded.live,history=excluded.history,secret_path=excluded.secret_path", (args.consumer,hashlib.sha256(api.encode()).hexdigest(),args.live,args.history,str(args.callback_token_file.resolve())))
-        elif args.action == "subscribe":
-            with db:
-                db.execute("INSERT OR IGNORE INTO routes VALUES (?,?,?)", (args.consumer,args.account,str(args.source)))
         elif args.action == "backfill":
             print(request_job(db,args.consumer,args.account,str(args.source),args.days,args.key or uuid.uuid4().hex,cfg.policy))
 
@@ -228,6 +222,12 @@ def main() -> int:
     args = parser().parse_args()
     try:
         run(args)
+    except directory.DirectoryError as exc:
+        print(str(exc),file=sys.stderr)
+        return 1
+    except (EOFError,KeyboardInterrupt):
+        print("Cancelled.",file=sys.stderr)
+        return 1
     except (OSError, ValueError, KeyError, configparser.Error, sqlite3.Error) as exc:
         print(f"{args.action} failed ({type(exc).__name__})",file=sys.stderr)
         return 78 if args.action == "config-check" else 1
