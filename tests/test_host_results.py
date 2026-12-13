@@ -43,6 +43,24 @@ class HostResultTests(unittest.TestCase):
             self.lifecycle.checks(Path("fixture"),"preflight",self.journal)
         return stream.getvalue()
 
+    def test_missing_rpm_is_named(self) -> None:
+        """Keep package-specific RPM diagnostics visible when the batch query fails."""
+        self.lifecycle.command = Mock(side_effect=[
+            SimpleNamespace(returncode=0,stdout="bash\n"),
+            SimpleNamespace(returncode=1,stdout="bash\npackage sqlite-libs is not installed\n",stderr=""),
+        ])
+        with self.assertRaisesRegex(ValueError,"package sqlite-libs is not installed"):
+            self.lifecycle.host_packages()
+        self.assertNotIn("python3-pip-wheel",self.lifecycle.command.call_args.args[0])
+
+    def test_bootstrap_integrity(self) -> None:
+        """Accept the approved wheel and reject corrupted bytes before executing pip."""
+        wheel = self.lifecycle.bootstrap_wheel()
+        with patch.object(Path,"read_bytes",return_value=b"invalid wheel"):
+            with self.assertRaisesRegex(ValueError,"checksum mismatch"):
+                self.lifecycle.bootstrap_wheel()
+        self.assertTrue(wheel.is_file())
+
     def test_retry_and_continue(self) -> None:
         """Retry runs probes again; separate warnings must each receive an explicit decision."""
         warning = dict(id="cache-headroom",state="WARNING")

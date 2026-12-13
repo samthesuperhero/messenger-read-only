@@ -16,6 +16,8 @@ sudo ./install
 sudo -u messenger-read-only /opt/messenger-read-only/current/bin/messenger-read-only status
 ```
 
+The installer verifies the bundled pip wheel and uses it to initialize the release environment offline. If the RPM check fails, the dry run prints the package manager diagnostic and a read-only command to repeat the query.
+
 The initial status has `account_count` and `subscription_count` equal to zero. The backend binds to 127.0.0.1 on port 8765 by default. A local read of `GET /ready` returns HTTP 200 and `{"status":"ready"}`. No application credentials are needed for this operation.
 
 ## Register an account and route a source

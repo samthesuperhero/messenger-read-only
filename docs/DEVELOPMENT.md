@@ -36,6 +36,8 @@ For PyCharm select the project venv, mark src as a source root and choose reStru
 
 ## Verification evidence
 
+The deployment bootstrap uses the checked-in pip wheel with a SHA-256 check before execution. Exercise it with an empty temporary environment created using `python -m venv --without-pip` and verify the resulting environment with `python -I -m pip check`. The host-result fixtures cover missing RPM diagnostics and corrupt bootstrap bytes.
+
 The development host runs Windows and Git Bash. Local verification used CPython 3.14, the installed portable account client and the Python implementations from the approved Linux HTTP dependency wheels. Live HTTP tests exercised actual loopback sockets. Account updates, history and media source reads used fixtures. The Fedora-native extension modules, systemd activation, root provisioning, full removal and credentialed upstream behavior require a disposable deployment host. See the [verification record](DEVLOG.md).
 
 Build the product wheel with the approved build environment after a versioned source change. Use `python -m pip wheel --no-index --no-deps --no-build-isolation -w wheelhouse .` with SOURCE_DATE_EPOCH=315532800. Verify its contents and update requirements-product.lock with its new digest. Dependency changes require an explicit D012 revision.

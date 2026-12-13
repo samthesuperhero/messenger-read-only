@@ -76,3 +76,6 @@ On 12.12.2026 the operator approved the exact D012 Python closure, CPython 3.14 
 ## D013 — Release 0.1.0 implementation choices
 
 On 12.12.2026 Codex used port 8765 on IPv4 loopback, opaque local account labels, signed decimal source IDs, distinct per-consumer API and callback secrets, and a private per-account session file. The source owner keeps one active client per session. Existing-session maintenance takes an exclusive service lock. Attachment references include account, source, post and native media version. Cache eviction uses elapsed days with a default of 60. Operator approval D012 covers the 23 Python artifacts and isolated pyaes build. Verified with local fixtures and real loopback HTTP. A disposable Fedora host and an operator-authorized test account are needed to finish deployment and upstream acceptance.
+## D014 — Offline installer bootstrap, 13.12.2026
+
+The reported RPM query failed without exposing which package was missing. Use the approved D012 pip wheel after verifying its build-lock hash, create the release venv without ensurepip and remove the redundant host pip wheel requirement. Preserve mandatory host inventory checks and surface the exact missing package or failed query. No third-party versions change.

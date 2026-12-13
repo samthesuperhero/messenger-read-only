@@ -66,3 +66,7 @@ Pending acceptance: the operator supplies a disposable Fedora 43 x86_64 host wit
 ## 13.12.2026 15:50 MSK — Release commit preparation
 
 Codex reviewed the release inventory and origin/main tracking branch at the operator's request to commit and push D013. No new design decision. git ls-files --stage confirmed all four wrappers have mode 100755. Both python -B docs-boilerplate/validate.py --selections docs/selected.toml and python -B docs-boilerplate/validate.py --product . exited 1 on the approved D002 Fedora 43 exception. Prior runtime checks and pending host acceptance remain as recorded above.
+
+## 13.12.2026 15:57 MSK — Fedora RPM dry-run failure
+
+Codex investigated the operator's failed RPM batch query under D014. The original diagnostic omitted stdout and stderr, leaving the specific missing package unknown. Updated scripts/lifecycle.py, the host-result regression tests and operating guides to report RPM details and use the verified bundled pip wheel. The application wheel and dependency versions are unchanged. A temporary Windows CPython 3.14 environment created with --without-pip successfully installed the four approved build tools offline and passed python -I -m pip check (exit 0). python -B -m pytest -p pytest_asyncio.plugin -q tests passed 13 tests (exit 0), git diff --check exited 0. Both kit selection and product validators still exit 1 at the approved Fedora 43 exception. Host dry-run confirmation remains with the operator on filestreamcloud.

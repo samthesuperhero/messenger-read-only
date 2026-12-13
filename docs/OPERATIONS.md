@@ -52,6 +52,8 @@ On failed activation inspect the root-only state.json, manifest.json and per-run
 
 ## Host package admission
 
+The deployment environment is created with `venv --without-pip`. The installer checks the bundled pip wheel against requirements-build.lock and uses that wheel to install the pinned build tools offline. The host can omit python3-pip-wheel. On RPM failure, repeat the printed read-only query and resolve named missing prerequisites before retrying.
+
 The Linux lifecycle queries the installed RPM owners of its required tools and the SQLite, Python, trust and timezone packages. It obtains full NEVRAs, repository IDs and licenses from the local DNF package inventory. A verbose dry run prints the inventory before provisioning. On the first actual run, or after a change to that exact set, the operator reviews it and confirms approval. The receipt is /var/lib/messenger-read-only-lifecycle/rpm-inventory.txt, owned by root with mode 0600. Uninstall removes it with the lifecycle directory. Missing prerequisites require the operator to supply approved Fedora packages. The application updater does not upgrade the OS.
 
 Account status includes the last successful connection and last observed live event, formatted in Moscow time. A separate service heartbeat is updated at ten-second intervals and cleared on clean shutdown. Read these alongside the unit state after an unclean exit.

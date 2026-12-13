@@ -6,6 +6,8 @@ The operator approved the Python closure under D012. The active release owns one
 
 ## Approved Python artifacts
 
+Under D014 the installer bootstraps pip from the existing approved artifact. The system Python must provide venv. The host package inventory excludes python3-pip-wheel.
+
 Target CPython 3.14 on Linux x86_64. The table pins the proposed PyPI artifacts including transitive dependencies. The isolated build produced pyaes-1.6.1-py3-none-any.whl with SHA-256 40928d81e25c69a197eab7c640d1035c8d5fa817f9123bf28fbd8c94b18a6ca1. The source digest appears in the table. The runtime lock pins the resulting wheel. The published source dates from 2017. The build passed an AES-128 known-answer test. Native wheels need verification on the selected host. PyPI version records for all 23 selected artifacts listed no advisories when checked on 12.12.2026. Host RPMs require a separate inventory.
 
 Runtime roots are aiohttp and Telethon. Telethon requires rsa and pyaes, and rsa needs pyasn1. aiohttp uses aiohappyeyeballs, aiosignal, attrs, multidict, yarl, frozenlist and propcache, with idna for host names. Build tooling uses pip, setuptools, wheel and packaging. Test tooling uses pytest, pytest-asyncio and Ruff, with iniconfig, pluggy, Pygments and packaging. The repository carries separate runtime, build and test locks plus an offline wheelhouse. Omit optional extras. The dry run used Linux wheel tags from a Windows interpreter. The Windows-only pytest dependency colorama is excluded from the Linux proposal.

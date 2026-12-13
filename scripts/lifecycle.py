@@ -287,6 +287,33 @@ def retire_checkout(before: str, after: str, journal: dict) -> None:
         save(LIFE/"state.json",journal)
 
 
+def bootstrap_wheel() -> Path:
+    """Verify the offline pip artifact before any code from it can execute.
+
+    :returns: The exact universal wheel pinned by the reviewed build lock.
+    :raises ValueError: If the lock is ambiguous or the wheel fails verification.
+    """
+    lock = (ROOT/"requirements-build.lock").read_text(encoding="utf8")
+    pins = re.findall(r"^pip==([0-9.]+) --hash=sha256:([0-9a-f]{64})$",lock,re.MULTILINE)
+    if len(pins) != 1:
+        raise ValueError("expected one pinned pip wheel in requirements-build.lock")
+    version, digest = pins[0]
+    wheel = ROOT/"wheelhouse"/f"pip-{version}-py3-none-any.whl"
+    if hashlib.sha256(wheel.read_bytes()).hexdigest() != digest:
+        raise ValueError("offline pip wheel checksum mismatch")
+    return wheel
+
+
+def bootstrap(python: Path) -> None:
+    """Seed a new virtual environment using only the verified offline build lock.
+
+    :param python: Interpreter inside the candidate environment created without pip.
+    """
+    # Execute pip in isolated mode. Ignore the visible zip distribution when installing pip itself.
+    launch = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('pip',run_name='__main__')"
+    command([python,"-I","-c",launch,bootstrap_wheel(),"--disable-pip-version-check","install","--no-index","--ignore-installed","--no-deps","--only-binary=:all:","--require-hashes","--find-links",ROOT/"wheelhouse","-r",ROOT/"requirements-build.lock"])
+
+
 def stage(release: Path, revision: str) -> None:
     """Prepare an offline release from approved wheels. Incomplete attempts can be resumed.
 
@@ -298,12 +325,14 @@ def stage(release: Path, revision: str) -> None:
             raise ValueError("release identity mismatch")
         return
     directory(release,mode=0o755)
-    command([sys.executable,"-m","venv",release/"venv"])
+    command([sys.executable,"-I","-m","venv","--without-pip",release/"venv"])
     python = release/"venv/bin/python"
-    for locks in ("requirements-build.lock","requirements-runtime.lock","requirements-product.lock"):
-        command([python,"-m","pip","--disable-pip-version-check","install","--no-index","--no-deps","--only-binary=:all:","--require-hashes","--find-links",ROOT/"wheelhouse","-r",ROOT/locks])
+    bootstrap(python)
+    shutil.copyfile(ROOT/"requirements-build.lock",release/"requirements-build.lock")
+    for locks in ("requirements-runtime.lock","requirements-product.lock"):
+        command([python,"-I","-m","pip","--disable-pip-version-check","install","--no-index","--no-deps","--only-binary=:all:","--require-hashes","--find-links",ROOT/"wheelhouse","-r",ROOT/locks])
         shutil.copyfile(ROOT/locks,release/locks)
-    command([python,"-m","pip","check"])
+    command([python,"-I","-m","pip","check"])
     directory(release/"host-tests",mode=0o755)
     directory(release/"bin",mode=0o755)
     atomic(release/"bin/messenger-read-only",(ROOT/"messenger-read-only").read_bytes(),0o755)
@@ -440,15 +469,23 @@ def host_packages() -> str:
     """Inventory installed platform dependencies and their exact repository provenance.
 
     :returns: Sorted NEVRA, repository and license records for operator review.
-    :raises subprocess.CalledProcessError: A required host component is absent.
+    :raises ValueError: An inventory query fails or omits a required package.
     """
     tools = ["/usr/bin/bash","/usr/bin/git","/usr/bin/systemctl","/usr/bin/rpm","/usr/bin/dnf5","/usr/bin/ls","/usr/sbin/runuser","/usr/sbin/useradd","/usr/bin/python3.14"]
-    owners = command(["/usr/bin/rpm","-qf","--qf",r"%{NAME}\n",*tools],capture=True).stdout.splitlines()
-    packages = sorted(set([*owners,"sqlite-libs","tzdata","ca-certificates","python3-libs","python3-pip-wheel"]))
-    command(["/usr/bin/rpm","-q",*packages],capture=True)
+    ownership = command(["/usr/bin/rpm","-qf","--qf",r"%{NAME}\n",*tools],capture=True,check=False)
+    if ownership.returncode:
+        raise ValueError(f"RPM tool ownership query failed: {ownership.stdout.strip()} {ownership.stderr.strip()}")
+    packages = sorted(set([*ownership.stdout.splitlines(),"sqlite-libs","tzdata","ca-certificates","python3-libs"]))
+    installed = command(["/usr/bin/rpm","-q","--qf",r"%{NAME}\n",*packages],capture=True,check=False)
+    if installed.returncode:
+        details = [line for line in installed.stdout.splitlines() if line not in packages]
+        details.append(installed.stderr.strip())
+        message = " ".join(filter(None,details)) or "no diagnostic output"
+        raise ValueError(f"RPM inventory failed: {message}. Recheck with: rpm -q {' '.join(packages)}")
     records = command(["/usr/bin/dnf5","--cacheonly","repoquery","--installed","--queryformat",r"%{name}|%{full_nevra}|%{from_repo}|%{license}\n",*packages],capture=True).stdout.splitlines()
     if {line.partition("|")[0] for line in records} != set(packages):
-        raise ValueError("incomplete installed package inventory")
+        missing = set(packages) - {line.partition("|")[0] for line in records}
+        raise ValueError(f"DNF inventory mismatch. Missing packages: {sorted(missing)}")
     return "\n".join(sorted(records))+"\n"
 
 
@@ -495,6 +532,7 @@ def main() -> None:
     revision = git("rev-parse","HEAD")
     if not re.fullmatch(r"[a-f0-9]{40,64}",revision):
         raise ValueError("invalid revision")
+    bootstrap_wheel()
     rpms = host_packages()
     if args.verbose or args.dry_run:
         print(revision,rpms,sep="\n")
