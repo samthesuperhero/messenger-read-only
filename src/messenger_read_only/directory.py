@@ -72,20 +72,25 @@ async def refresh(db,account,client):
     async with asyncio.timeout(120):
         async for dialog in client.iter_dialogs(folder=None):
             entity = dialog.entity
-            if not isinstance(entity,(types.Chat,types.Channel)) or departed(entity) or getattr(entity,"min",False):
+            if departed(entity) or getattr(entity,"min",False):
                 continue
-            if isinstance(entity,types.Chat):
+            if isinstance(entity,types.User):
+                if entity.is_self or entity.deleted or entity.access_hash is None:
+                    continue
+                kind = "bot" if entity.bot else "private"
+                title = utils.get_display_name(entity).strip() or entity.username or str(entity.id)
+            elif isinstance(entity,types.Chat):
                 kind = "group"
-            elif entity.megagroup or entity.gigagroup:
-                kind = "supergroup"
-            elif entity.broadcast:
-                kind = "channel"
+                title = entity.title
+            elif isinstance(entity,types.Channel) and (entity.megagroup or entity.gigagroup or entity.broadcast):
+                kind = "supergroup" if entity.megagroup or entity.gigagroup else "channel"
+                title = entity.title
             else:
                 continue
             source = str(utils.get_peer_id(entity))
             names = [entity.username] if getattr(entity,"username",None) else []
             names.extend(u.username for u in getattr(entity,"usernames",None) or () if u.active and u.username not in names)
-            rows[source] = (account,source,entity.title,kind,json.dumps(names))
+            rows[source] = (account,source,title,kind,json.dumps(names))
     with db:
         changed = db.execute("UPDATE directory_state SET completed=?,checked=? WHERE account=? AND revoked=?",
                              (ticket,time.time(),account,revoked))
@@ -226,7 +231,7 @@ def choose(db,account,query,interactive,consumer=None):
     checked = db.execute("SELECT checked FROM directory_state WHERE account=?",(account,)).fetchone()[0]
     print(f"Account {account}   Directory {stamp(checked)} MSK   Matches {len(matches)}")
     if not matches:
-        raise DirectoryError("No matching membership. The service cannot join conversations. Check membership in the official client and run source-refresh.")
+        raise DirectoryError("No matching existing conversation. Check this account in the official client and run source-refresh.")
     print(" #  TYPE         SOURCE ID         MONITORED  NAME / USERNAMES")
     for i,item in enumerate(matches,1):
         handles = " ".join("@"+display(name) for name in item["usernames"])
@@ -246,7 +251,7 @@ def choose(db,account,query,interactive,consumer=None):
 
 
 def register(db,args):
-    """Recheck membership after selection and atomically persist the source and optional route.
+    """Recheck the existing conversation after selection and atomically persist the source and optional route.
 
     :param db: CLI ledger. Never hold a write lock during prompts or upstream reads.
     :param args: Parsed source-add or subscribe options scoped to one account.
@@ -271,7 +276,7 @@ def register(db,args):
         online(db,account)
         row = db.execute("SELECT * FROM directory WHERE account=? AND source=?",(account,source)).fetchone()
         if not row:
-            raise DirectoryError("Not a current group or channel membership. No changes made.")
+            raise DirectoryError("Conversation missing from this account's current directory. No changes made.")
         if selected and (row["title"],row["kind"],json.loads(row["usernames"])) != (name,selected["kind"],selected["usernames"]):
             raise DirectoryError("Conversation details changed. Search and confirm again.")
         if adding:

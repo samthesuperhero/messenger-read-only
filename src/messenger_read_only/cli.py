@@ -41,7 +41,7 @@ def parser() -> argparse.ArgumentParser:
     register = subs.add_parser("account-add",help="interactively authorize an existing user account")
     register.add_argument("account",type=label)
     register.add_argument("--reauthorize",action="store_true",help="explicitly replace an existing registration after identity verification")
-    source = subs.add_parser("source-add",help="monitor an existing group or channel membership")
+    source = subs.add_parser("source-add",help="monitor an existing private chat, group or channel")
     source.add_argument("account",type=label)
     source.add_argument("source",nargs="?",type=source_id,help="signed ID from account-dialogs")
     source.add_argument("name",nargs="?",help="operator display name")

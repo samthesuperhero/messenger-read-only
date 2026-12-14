@@ -32,9 +32,11 @@ A failed attempt preserves the previous registration. Retry with a fresh candida
 
 When the replacement identifies the same human, the CLI copies the previous account and registered channel positions and available channel access hashes into the candidate. The candidate keeps its new authorization. Startup requests differences from the saved positions before dispatching live traffic. If a position is unavailable, the CLI warns and records `last_possible_gap` with the replacement generation.
 
-## Membership discovery
+## Conversation discovery
 
-The verified daemon client uses the existing messages.GetDialogs permission across all folders. Only full Chat and Channel entities representing active groups, supergroups and broadcast channels qualify. Exclude left, deactivated, migrated, forbidden, minimal and user dialogs. Search uses titles and active handles. Public links select by username and private post links select by marked channel ID. A public preview, invitation or arbitrary ID cannot establish membership. There is no remote username search or invitation import.
+The verified daemon client uses the existing messages.GetDialogs permission across all folders. It indexes existing cloud chats with people and bots from full User dialog entries with usable access hashes, plus eligible Chat and Channel dialogs. Saved Messages, Secret Chats, deleted accounts, incomplete peer records and inaccessible or departed groups are excluded. Search uses display names or titles and active handles. Public links select by username and private channel post links select by marked channel ID. A public preview, invitation, contact or arbitrary ID alone confers no access. The bot is the other party in a conversation read by a registered human session.
+
+Private chats share the account's update checkpoint with basic groups. Incoming and outgoing messages, edits and observed deletions are delivered only for registered source and consumer pairs. Backfill reads the existing peer's history using its exact account-local identity. The allowlist used for these operations is unchanged.
 
 ## Strict read-only policy
 

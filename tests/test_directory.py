@@ -44,13 +44,19 @@ class Dialogs:
             types.Channel(2,"Новости",photo,None,megagroup=True,username="Moscow",usernames=[
                 types.Username("active_alias",active=True),types.Username("expired_alias",active=False)]),
             types.Channel(3,"News",photo,None,broadcast=True,username="other"),
-            types.User(4,first_name="person"),types.User(5,bot=True),
+            types.User(4,first_name="Павел",last_name="Фомин",username="pavelafn",access_hash=40),
+            types.User(5,bot=True,first_name="Statistics Bot",username="StatsBot",access_hash=50),
             types.Channel(6,"gone",photo,None,broadcast=True,left=True),
             types.Channel(7,"unknown",photo,None,min=True,broadcast=True),
             types.Chat(8,"old",photo,1,None,1,migrated_to=types.InputChannel(2,123)),
             types.ChatForbidden(9,"forbidden"),types.ChannelForbidden(10,123,"hidden"),
             types.Chat(11,"disabled",photo,2,None,1,deactivated=True),
             types.Chat(12,"left",photo,2,None,1,left=True),
+            types.User(42,is_self=True,first_name="Saved Messages",access_hash=420),
+            types.User(43,deleted=True,first_name="deleted",access_hash=430),
+            types.User(44,min=True,first_name="minimal",access_hash=440),
+            types.User(45,first_name="unusable"),
+            types.UserEmpty(46),
         ]
 
     async def iter_dialogs(self,folder):
@@ -68,7 +74,7 @@ class Dialogs:
 
 @pytest.mark.asyncio
 async def test_scoped_search(ledger):
-    """Match only the selected account's joined groups and channels.
+    """Match only the selected account's eligible existing dialogs, including people and bots.
 
     :param ledger: Test database.
     """
@@ -77,10 +83,16 @@ async def test_scoped_search(ledger):
     client.entities = []
     await directory.refresh(ledger,"b",client)
     assert directory.search(ledger,"b","Новости")==[]
-    assert [item["kind"] for item in directory.search(ledger,"a",None)]==["channel","group","supergroup"]
+    assert sorted(item["kind"] for item in directory.search(ledger,"a",None))==["bot","channel","group","private","supergroup"]
     assert len(directory.search(ledger,"a","Вост"))==2
     for query in ("@MOSCOW","Moscow","@ACTIVE_ALIAS","https://t.me/Moscow","t.me/moscow/42?single","https://t.me/c/2/123"):
         assert directory.search(ledger,"a",query)[0]["source_id"]=="-1000000000002"
+    for query in ("Павел Фомин","@pavelafn","pavelafn"):
+        assert directory.search(ledger,"a",query)[0]["source_id"]=="4"
+        assert not directory.search(ledger,"b",query)
+    args = parser().parse_args(["source-find","a","@StatsBot"])
+    directory.choose(ledger,args.account,args.query,False)
+    assert directory.search(ledger,"a","https://t.me/StatsBot")[0]["source_id"]=="5"
     for query in ("@mos","@expired_alias","https://t.me/c/6/11","@unknown"):
         assert not directory.search(ledger,"a",query)
     for query in ("https://t.me/+private","t.me/joinchat/token","https://t.me.evil/name","https://t.me/c/1/0"," "):
@@ -111,17 +123,22 @@ async def test_daemon_registration(ledger,tmp_path):
             directory.register(db,parser().parse_args(args))
 
     try:
-        async with asyncio.timeout(9):
+        async with asyncio.timeout(14):
             with patch("sys.stdin.isatty",return_value=True),patch("builtins.input",side_effect=["2","yes"]):
                 await asyncio.to_thread(invoke,"source-add","a","--find","Новости","--consumer","reader")
             assert tuple(ledger.execute("SELECT * FROM routes").fetchone())==("reader","a","-1000000000002")
             assert directory.search(ledger,"a","@Moscow")[0]["monitored"]
+            with patch("sys.stdin.isatty",return_value=True),patch("builtins.input",return_value="yes"):
+                await asyncio.to_thread(invoke,"source-add","a","--find","@StatsBot","--consumer","reader")
+            await asyncio.to_thread(invoke,"source-add","a","4","Pavel")
+            await asyncio.to_thread(invoke,"subscribe","reader","a","4")
+            assert {row["source"] for row in ledger.execute("SELECT source FROM routes")}=={"-1000000000002","4","5"}
             await asyncio.to_thread(invoke,"source-add","a","-1","sample")
             client.entities = []
-            with pytest.raises(directory.DirectoryError,match="membership"):
+            with pytest.raises(directory.DirectoryError,match="current directory"):
                 await asyncio.to_thread(invoke,"subscribe","reader","a","-1")
             assert not ledger.execute("SELECT * FROM active_sources").fetchone()
-            assert ledger.execute("SELECT count(*) FROM routes").fetchone()[0]==1
+            assert ledger.execute("SELECT count(*) FROM routes").fetchone()[0]==3
     finally:
         worker.cancel()
         await asyncio.gather(worker,return_exceptions=True)
@@ -129,7 +146,7 @@ async def test_daemon_registration(ledger,tmp_path):
 
 @pytest.mark.asyncio
 async def test_fail_closed(ledger):
-    """Reject private IDs, partial scans, cancelled prompts, stale matches and failed grants.
+    """Reject undiscovered IDs, partial scans, cancelled prompts, stale matches and failed grants.
 
     :param ledger: Test database.
     """
@@ -138,7 +155,7 @@ async def test_fail_closed(ledger):
     client.entities = [client.entities[0],None]
     with pytest.raises(ConnectionError):
         await directory.refresh(ledger,"a",client)
-    assert len(directory.search(ledger,"a",None))==3
+    assert len(directory.search(ledger,"a",None))==5
     args = parser().parse_args(["source-add","a","--find","@other","--consumer","missing"])
     with patch("sys.stdin.isatty",return_value=True),patch.object(directory,"request_refresh") as check:
         with patch("builtins.input",return_value=""):
@@ -160,8 +177,8 @@ async def test_fail_closed(ledger):
             check.side_effect = rename
             with pytest.raises(directory.DirectoryError,match="changed"):
                 directory.register(ledger,args)
-        for value in ("4","-1000000000006","-999"):
-            with pytest.raises(directory.DirectoryError,match="membership"):
+        for value in ("45","-1000000000006","-999"):
+            with pytest.raises(directory.DirectoryError,match="current directory"):
                 directory.register(ledger,parser().parse_args(["source-add","a",value,"label"]))
     assert not ledger.execute("SELECT * FROM sources").fetchone()
     with ledger:

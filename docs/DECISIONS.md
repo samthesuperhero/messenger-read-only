@@ -119,3 +119,7 @@ The operator froze the current runtime, build and test dependency versions and t
 ## D022 — Defer follow-up review work for initial production, 14.12.2026
 
 The operator chose to keep the follow-up review in the development roadmap. Initial production is expected to have two accounts, several chats run by humans, and low traffic. Under those assumptions, inbox replay after departure, missing startup checkpoints and callback oversubscription are low-probability cases for this rollout. The roadmap records the failure conditions and work to revisit as operating experience changes.
+
+## D023 — Include existing one-to-one cloud chats, 14.12.2026
+
+The operator explicitly approved one-to-one chats with people and bots as sources for discovery, registration, subscriptions, live updates and backfill. This supersedes the direct-message exclusion in D020. Keep the verified human session and existing RPC allowlist. A bot can be the peer in a verified existing dialog. Discovery does not start a bot or contact a peer. Exclude Saved Messages, Secret Chats, deleted accounts and incomplete peer records. Use the positive marked user ID within the owning account and require the same source registration and consumer grant as for groups or channels. Migration 0009 widens the directory table while preserving existing source keys, grants and refresh tickets. Resolve numeric peers by exact account-session keys to keep equal raw IDs in different peer namespaces distinct. Dependencies and the consumer envelope remain fixed.

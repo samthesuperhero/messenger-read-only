@@ -205,6 +205,27 @@ class ReadClient(TelegramClient):
         if monitor:
             self._sender._updates_queue = self._updates_queue = UpdateQueue(cfg.policy.updates_per_account)
 
+    async def get_input_entity(self, peer):
+        """Resolve marked numeric IDs without confusing users, groups and channels sharing a raw ID.
+
+        :param peer: A Telethon peer reference. Numeric references use this account's exact session key.
+        :returns: Input peer for a guarded read or the native interpretation of a nonnumeric reference.
+        :raises ValueError: Native resolution returned a different peer for a marked numeric ID.
+        """
+        if type(peer) is not int:
+            return await super().get_input_entity(peer)
+        identifier,kind = utils.resolve_id(peer)
+        if kind is types.PeerChat:
+            return types.InputPeerChat(identifier)
+        key = kind(identifier)
+        try:
+            return self.session.get_input_entity(key)
+        except ValueError:
+            resolved = await super().get_input_entity(key)
+        if type(resolved) is types.InputPeerSelf or utils.get_peer_id(resolved) != peer:
+            raise ValueError("source peer does not match the requested ID")
+        return resolved
+
     def _check(self, request) -> None:
         """Validate one resolved method or nested protocol envelope, denying unknown types.
 

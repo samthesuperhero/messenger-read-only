@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.6 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.7 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -66,13 +66,13 @@ Use the operator CLI `status` and the service journal together. The HTTP readine
 - `pending_updates` counts staged entries, including any already dispatched within an incomplete batch. A persistent count after restoring storage can indicate a reproducible payload failure. Preserve the database and matching sessions for diagnosis. Do not delete inbox rows or advance session positions manually.
 - `last_possible_gap` records the most recent detected staging failure, unavailable known channel hash, truncated difference, incomplete reauthorization checkpoint or channel-difference access failure in Moscow time. It remains visible after recovery. A `channel_access_gap` journal entry identifies the account and source. Inspect affected sources and consider a backfill for the period. Missing historical revisions and deletions may be irrecoverable.
 
-## Membership directory
+## Conversation directory
 
-Leave the service running. See [operator examples](../README.md#4-find-and-monitor-a-group-or-channel). Each search, refresh, registration and grant requires one account label. `account-dialogs` and `source-find` read the latest local snapshot, which can be stale while offline. Name matches ignore case. Use @ for exact usernames. Links are parsed locally. No global search, invite resolution or account switching occurs.
+Leave the service running. See [operator examples](../README.md#4-find-and-monitor-a-conversation). Each search, refresh, registration and grant requires one account label. `account-dialogs` and `source-find` read the latest local snapshot, which can be stale while offline. One-to-one chats show as `private` for a person or `bot` for a bot. Name matches ignore case. Use @ for exact usernames. Links are parsed locally. No global search, invite resolution or account switching occurs.
 
 Set `directory_refresh_minutes` under `[account]` to an integer from 1 to 2147483647, default 60. The environment variable `MESSENGER_READ_ONLY_ACCOUNT__DIRECTORY_REFRESH_MINUTES` overrides the INI value. Restart the service to apply changes. Startup scans precede monitoring. Reconnect schedules a scan. Explicit `source-refresh`, `source-add` and `subscribe` request a fresh scan through the running account. The daemon checks requests every second. A scan has 120 seconds and the CLI waits up to 130 seconds. On failure check the account state and retry after recovery. A late refresh cannot register anything on its own.
 
-Check `directory_checked` in Moscow time, account state and each source’s `member_at_last_check`. Membership is a snapshot. Observed departures suspend collection immediately. An unreported change can take until the next scan to detect. A missing source retains its configuration and routes and resumes on verified reappearance. Previously queued deliveries and cached bytes follow existing policies. History jobs can fail with `source_unavailable` and cold attachments can be unavailable. Discovery metadata stays in private SQLite state and is never served to consumers.
+Check `directory_checked` in Moscow time, account state and each source’s `member_at_last_check`. That field reports whether the source appeared in the current verified directory, including for private chats. Observed group departures suspend collection immediately. An unreported change or disappearance of a private chat can take until the next scan to detect. A missing source retains its configuration and routes and resumes on verified reappearance. Previously queued deliveries and cached bytes follow existing policies. History jobs can fail with `source_unavailable` and cold attachments can be unavailable. Discovery metadata stays in private SQLite state and is never served to consumers.
 
 Copy the signed decimal ID from `account-dialogs`. A valid number alone grants no access. A job with `invalid_source` is terminal. Correct the registration and submit a new job with a fresh idempotency key.
 
@@ -139,3 +139,7 @@ Treat every session generation as a credential. A crash or cleanup error can lea
 ## Upgrade to 0.1.6
 
 Follow the protected backup and update steps above. This release uses the existing migration ledger through 0008. After reauthorization, check `status` for the account's gap marker and review the journal if a channel is suspended. A fresh verified directory scan can resume channel collection and retry differences from a saved position. Upstream access and available history still determine which events can be recovered.
+
+## Upgrade to 0.1.7
+
+Take the [protected database and session backup](#upgrade-to-015) before running the updater. Migration 0009 replaces the directory table and preserves its snapshot, refresh tickets, registrations and grants. Once the account is online, refresh the directory if needed and explicitly add and subscribe the desired chat. An older release requires the matching pre-upgrade database snapshot for rollback because its migration ledger ends at 0008.

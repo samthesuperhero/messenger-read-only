@@ -13,6 +13,43 @@ from messenger_read_only.db import connect, migrate
 class MigrationTests(unittest.TestCase):
     """Use fixture databases only and verify durability through new connections."""
 
+    def test_private_directory_upgrade(self):
+        """Roll back an interrupted v8 upgrade, then preserve registrations, routes and discovery on retry."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = Path(__file__).parents[1]/"src/messenger_read_only"
+            for sql in package.glob("000[1-8].sql"):
+                (root/sql.name).write_bytes(sql.read_bytes())
+            with closing(connect(root/"data.db")) as db:
+                migrate(db,root)
+                with db:
+                    db.execute("INSERT INTO accounts(id,identity) VALUES ('a',42)")
+                    db.execute("INSERT INTO directory_state VALUES ('a',2,1,0,100)")
+                    db.execute("INSERT INTO directory VALUES ('a','-4','group','group','[]')")
+                    db.execute("INSERT INTO sources VALUES ('a','-4','existing')")
+                    db.execute("INSERT INTO consumers VALUES ('c','hash','live','history','secret')")
+                    db.execute("INSERT INTO routes VALUES ('c','a','-4')")
+                incoming = root/"0009.sql"
+                incoming.write_bytes((package/incoming.name).read_bytes()+b"\nBROKEN SQL;\n")
+                with self.assertRaises(sqlite3.Error):
+                    migrate(db,root)
+                self.assertEqual(db.execute("SELECT max(version) FROM migrations").fetchone()[0],8)
+                self.assertEqual(db.execute("SELECT source FROM active_sources").fetchone()[0],"-4")
+                incoming.write_bytes((package/incoming.name).read_bytes())
+                migrate(db,root)
+                migrate(db,root)
+                self.assertEqual(tuple(db.execute("SELECT * FROM directory_state").fetchone()),("a",2,1,0,100))
+                self.assertEqual(tuple(db.execute("SELECT * FROM routes").fetchone()),("c","a","-4"))
+                self.assertEqual(tuple(db.execute("SELECT * FROM directory").fetchone()),("a","-4","group","group","[]"))
+                with db:
+                    db.execute("INSERT INTO directory VALUES ('a','4','person','private','[]'),('a','5','bot','bot','[]')")
+                    db.execute("INSERT INTO sources VALUES ('a','4','person'),('a','5','bot')")
+                self.assertEqual({row[0] for row in db.execute("SELECT source FROM active_sources")},{"-4","4","5"})
+                for bad in (("6","group"),("-6","bot"),("6x","private"),("0","private"),("7","unknown")):
+                    with self.assertRaises(sqlite3.IntegrityError),db:
+                        db.execute("INSERT INTO directory VALUES ('a',?,'invalid',?,'[]')",bad)
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
+
     def test_membership_upgrade(self):
         """Upgrade a populated v7 database twice and preserve dormant legacy sources."""
         with tempfile.TemporaryDirectory() as tmp:

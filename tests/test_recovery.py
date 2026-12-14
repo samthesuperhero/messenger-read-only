@@ -16,6 +16,7 @@ from telethon.sessions import SQLiteSession
 from messenger_read_only.cli import login, report
 from messenger_read_only.config import Policy, Settings
 from messenger_read_only.db import connect, migrate
+from messenger_read_only.events import request_job
 from messenger_read_only.ingestion import IngestionError
 from messenger_read_only.monitor import Monitor
 from messenger_read_only.upstream import ProvisioningClient, ReadClient
@@ -70,13 +71,14 @@ def post(number, text="fixture"):
 
 
 @asynccontextmanager
-async def online(monitor, *, replies=None, requests=None, dialog_pts=None):
+async def online(monitor, *, replies=None, requests=None, dialog_pts=None, private_history=None):
     """Use the real update loop and replace only the socket and request responses.
 
     :param monitor: Isolated account supervisor.
     :param replies: Optional ordered native difference responses or error classes.
     :param requests: Optional list recording the native difference requests.
     :param dialog_pts: Optional mutable one-element list supplying a channel's current dialog PTS.
+    :param private_history: Optional mapping of positive peer IDs to synthetic message history.
     :yields: Verified live client and response queue for subsequent recovery attempts.
     """
     if replies is None:
@@ -114,7 +116,18 @@ async def online(monitor, *, replies=None, requests=None, dialog_pts=None):
                        for peer in (types.PeerChat(10),types.PeerChannel(7))]
             if dialog_pts:
                 dialogs[1].pts = dialog_pts[0]
-            return types.messages.Dialogs(dialogs,[],[chat,channel],[])
+            people = []
+            if private_history is not None:
+                people = [types.User(7,first_name="Person",access_hash=107),
+                          types.User(8,first_name="Bot",bot=True,access_hash=108),
+                          types.User(9,first_name="Unsubscribed",access_hash=109)]
+                dialogs.extend(types.Dialog(types.PeerUser(user.id),1,0,0,0,0,0,0,types.PeerNotifySettings(),folder_id=1)
+                               for user in people)
+            return types.messages.Dialogs(dialogs,[],[chat,channel],people)
+        if type(request) is rpc.messages.GetHistoryRequest and private_history is not None:
+            peer = request.peer
+            assert type(peer) is types.InputPeerUser and peer.access_hash == 100+peer.user_id
+            return types.messages.Messages(private_history[peer.user_id],[],[],[])
         if type(request) in (rpc.updates.GetDifferenceRequest,rpc.updates.GetChannelDifferenceRequest):
             if requests is not None:
                 requests.append(request)
@@ -143,6 +156,46 @@ async def online(monitor, *, replies=None, requests=None, dialog_pts=None):
                 await task
             except asyncio.CancelledError:
                 pass
+
+
+@pytest.mark.asyncio
+async def test_private_dialog_live_and_backfill(deployment):
+    """Deliver only subscribed direct chats through native updates, recovery and history reads.
+
+    :param deployment: Real monitor and temporary ledger with an account checkpoint at PTS 10.
+    """
+    db = deployment.db
+    with db:
+        db.execute("INSERT INTO sources VALUES ('a','7','person'),('a','8','bot')")
+        db.execute("INSERT INTO routes VALUES ('c','a','7'),('c','a','8')")
+    past = datetime.fromtimestamp(state(10).date.timestamp()-60,timezone.utc)
+    private_history = {
+        peer: [types.Message(id=peer,peer_id=types.PeerUser(peer),date=past,message="history")]
+        for peer in (7,8)
+    }
+    missed = types.Message(id=11,peer_id=types.PeerUser(7),date=past,message="recovered")
+    first = [types.updates.Difference([missed],[],[],[],[],state(11))]
+    async with online(deployment,replies=first,private_history=private_history) as (client,_):
+        # A channel in the dialog list shares raw ID 7 with the private peer.
+        assert type(await client.get_input_entity(-1000000000007)) is types.InputPeerChannel
+        for number,peer,out in ((12,7,True),(13,8,False),(14,9,False)):
+            client._updates_queue.put_nowait(types.UpdateShortMessage(number,peer,"live",number,1,state(number).date,out=out))
+        bot_edit = types.Message(id=13,peer_id=types.PeerUser(8),date=past,message="edited")
+        client._updates_queue.put_nowait(types.Updates([
+            types.UpdateEditMessage(bot_edit,15,1),types.UpdateDeleteMessages([12,14],16,1)],[],[],state(16).date,0))
+        async with asyncio.timeout(2):
+            while db.execute("SELECT count(*) FROM deliveries").fetchone()[0] < 5:
+                await asyncio.sleep(0)
+        assert [tuple(row) for row in db.execute("""SELECT json_extract(body,'$.source_id'),json_extract(body,'$.kind'),
+            json_extract(body,'$.post_id') FROM deliveries ORDER BY rowid""")] == [
+            ("7","post.created","11"),("7","post.created","12"),("8","post.created","13"),
+            ("8","post.edited","13"),("7","post.deleted","12")]
+        for peer in ("7","8"):
+            job = request_job(db,"c","a",peer,1,"history-"+peer)
+            await deployment.scan(db.execute("SELECT * FROM jobs WHERE id=?",(job,)).fetchone())
+            assert tuple(db.execute("""SELECT json_extract(body,'$.source_id'),json_extract(body,'$.kind')
+                                      FROM deliveries WHERE job=?""",(job,)).fetchone()) == (peer,"post.snapshot")
+        assert not db.execute("SELECT 1 FROM posts WHERE source='9'").fetchone()
 
 
 @pytest.mark.asyncio
