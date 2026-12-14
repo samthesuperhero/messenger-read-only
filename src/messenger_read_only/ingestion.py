@@ -51,6 +51,24 @@ class Inbox:
         with self.db:
             self.db.execute("UPDATE accounts SET gap_at=? WHERE id=?",(time.time(),self.account))
 
+    def channel_gap(self, source: str, *, refresh: bool) -> bool:
+        """Record lost channel access and suspend collection in the same ledger transaction.
+
+        :param source: Signed native source ID from the failed channel-difference request.
+        :param refresh: Request an immediate directory scan on the first failure in this episode.
+        :returns: Whether the reported channel was an active registered source.
+        """
+        with self.db:
+            if not self.db.execute("SELECT 1 FROM active_sources WHERE account=? AND source=?",
+                                   (self.account,source)).fetchone():
+                return False
+            self.db.execute("UPDATE accounts SET gap_at=? WHERE id=?",(time.time(),self.account))
+            self.db.execute("DELETE FROM directory WHERE account=? AND source=?",(self.account,source))
+            self.db.execute("UPDATE directory_state SET revoked=revoked+1,requested=requested+? WHERE account=?",
+                            (int(refresh),self.account))
+        log("ingestion","channel_access_gap",account=self.account,source=source)
+        return True
+
     def relevant(self, update) -> bool:
         """Limit durable staging to the monitored sources and potential private deletions.
 

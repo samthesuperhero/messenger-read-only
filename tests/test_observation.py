@@ -71,6 +71,9 @@ async def test_accounts_and_deletion_scope() -> None:
                 """Require all four handlers before starting catch-up."""
                 assert len(self.handlers) == 4
 
+            def resume_channel_recovery(self):
+                """Keep this basic-group fixture independent of channel position recovery."""
+
             async def wait_for_disconnect(self):
                 """Wait for the synthetic transport lifetime to end."""
                 await self.disconnected

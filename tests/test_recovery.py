@@ -7,17 +7,18 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from telethon import functions as rpc, types
+from telethon import errors, functions as rpc, types
 from telethon._updates.session import Entity, EntityType
+from telethon.crypto import AuthKey
 from telethon.network.mtprotosender import MTProtoSender
 from telethon.sessions import SQLiteSession
 
-from messenger_read_only.cli import report
+from messenger_read_only.cli import login, report
 from messenger_read_only.config import Policy, Settings
 from messenger_read_only.db import connect, migrate
 from messenger_read_only.ingestion import IngestionError
 from messenger_read_only.monitor import Monitor
-from messenger_read_only.upstream import ReadClient
+from messenger_read_only.upstream import ProvisioningClient, ReadClient
 
 
 @pytest.fixture
@@ -69,13 +70,17 @@ def post(number, text="fixture"):
 
 
 @asynccontextmanager
-async def online(monitor):
+async def online(monitor, *, replies=None, requests=None, dialog_pts=None):
     """Use the real update loop and replace only the socket and request responses.
 
     :param monitor: Isolated account supervisor.
+    :param replies: Optional ordered native difference responses or error classes.
+    :param requests: Optional list recording the native difference requests.
+    :param dialog_pts: Optional mutable one-element list supplying a channel's current dialog PTS.
     :yields: Verified live client and response queue for subsequent recovery attempts.
     """
-    replies = [types.updates.DifferenceEmpty(state(10).date,0)]
+    if replies is None:
+        replies = [types.updates.DifferenceEmpty(state(10).date,0)]
 
     async def open_socket(sender,connection):
         """Open a local sender lifetime without establishing a network connection.
@@ -107,9 +112,16 @@ async def online(monitor):
             channel = types.Channel(7,"news",types.ChatPhotoEmpty(),state(1).date,broadcast=True,access_hash=123)
             dialogs = [types.Dialog(peer,1,0,0,0,0,0,0,types.PeerNotifySettings(),folder_id=1)
                        for peer in (types.PeerChat(10),types.PeerChannel(7))]
+            if dialog_pts:
+                dialogs[1].pts = dialog_pts[0]
             return types.messages.Dialogs(dialogs,[],[chat,channel],[])
         if type(request) in (rpc.updates.GetDifferenceRequest,rpc.updates.GetChannelDifferenceRequest):
-            return replies.pop(0)
+            if requests is not None:
+                requests.append(request)
+            reply = replies.pop(0)
+            if isinstance(reply,type):
+                raise reply(request)
+            return reply
         raise AssertionError(type(request))
 
     with patch.object(MTProtoSender,"connect",open_socket),patch.object(MTProtoSender,"send",respond):
@@ -131,6 +143,104 @@ async def online(monitor):
                 await task
             except asyncio.CancelledError:
                 pass
+
+
+@pytest.mark.asyncio
+async def test_reauthorization_recovers_saved_positions(deployment):
+    """Publish a same-identity replacement whose higher login baseline cannot skip missed updates.
+
+    :param deployment: Account with a stored account position and a registered channel.
+    """
+    db = deployment.db
+    with db:
+        db.execute("INSERT INTO sources VALUES ('a','-1000000000007','channel')")
+        db.execute("INSERT INTO routes VALUES ('c','a','-1000000000007')")
+    prior = deployment.cfg.session("a")
+    with closing(SQLiteSession(str(prior))) as session:
+        session.auth_key = AuthKey(b"a"*256)
+        session.set_update_state(7,state(15))
+        session.set_update_state(8,state(80))
+        session.process_entities(types.contacts.ResolvedPeer(types.PeerChannel(7),[],[
+            types.Channel(7,"news",types.ChatPhotoEmpty(),state(1).date,broadcast=True,access_hash=123)]))
+        session.save()
+
+    async def authorize(client,phone):
+        """Populate only the replacement's new authorization and current login position.
+
+        :param client: Isolated candidate session for the previously verified user.
+        :param phone: Synthetic operator-supplied phone.
+        :returns: Confirmed user ID for the candidate.
+        """
+        client.session.auth_key = AuthKey(b"b"*256)
+        client._message_box.set_state(state(90))
+        return 42
+
+    with (patch("messenger_read_only.upstream.prompt_phone",return_value="15555550101"),
+          patch.object(ProvisioningClient,"authorize",authorize)):
+        await login(deployment.cfg,db,"a",True)
+    generation = db.execute("SELECT session_generation FROM accounts").fetchone()[0]
+    with closing(SQLiteSession(str(deployment.cfg.session("a",generation)))) as session:
+        assert session.auth_key.key == b"b"*256
+        assert session.get_update_state(8) is None
+        assert session.get_input_entity(types.PeerChannel(7)).access_hash == 123
+    requests = []
+    message = types.Message(id=16,peer_id=types.PeerChannel(7),date=state(1).date,message="recovered")
+    replies = [types.updates.Difference([post(11)],[],[],[],[],state(11)),
+               types.updates.ChannelDifference(16,[message],[],[],[],final=True)]
+    async with online(deployment,replies=replies,requests=requests,dialog_pts=[90]):
+        assert [request.pts for request in requests] == [10,15]
+        assert [row[0] for row in db.execute("SELECT post FROM posts ORDER BY post")] == [11,16]
+        assert report(db)["accounts"][0]["last_possible_gap"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error",[errors.ChannelPrivateError,errors.ChannelInvalidError])
+@pytest.mark.parametrize("phase",["startup","reconnect"])
+async def test_channel_access_gap_and_membership_recovery(deployment,error,phase):
+    """Record both native access errors and recover from the old position after directory verification.
+
+    :param deployment: Isolated monitor and ledger.
+    :param error: Native channel-difference access error to inject.
+    :param phase: Whether the failing difference runs on startup or a verified reconnect.
+    """
+    db = deployment.db
+    source = "-1000000000007"
+    with db:
+        db.execute("INSERT INTO sources VALUES ('a',?,'channel')",(source,))
+        db.execute("INSERT INTO routes VALUES ('c','a',?)",(source,))
+    if phase == "startup":
+        with closing(SQLiteSession(str(deployment.cfg.session("a")))) as session:
+            session.set_update_state(7,state(15))
+            session.save()
+    requests = []
+    baseline = types.updates.DifferenceEmpty(state(10).date,0)
+    first = [baseline,error] if phase == "startup" else [baseline]
+    dialog_pts = []
+    async with online(deployment,replies=first,requests=requests,dialog_pts=dialog_pts) as (client,replies):
+        if phase == "reconnect":
+            client._message_box.try_set_channel_state(7,15)
+            replies.extend([baseline,error])
+            await client._handle_auto_reconnect()
+        async with asyncio.timeout(2):
+            while replies:
+                await asyncio.sleep(0)
+        assert report(db)["accounts"][0]["last_possible_gap"]
+        assert not db.execute("SELECT 1 FROM active_sources WHERE source=?",(source,)).fetchone()
+        assert requests[-1].pts == 15
+        assert db.execute("SELECT requested>completed FROM directory_state").fetchone()[0]
+        await client._save_states_and_entities()
+        assert client.session.get_update_state(7).pts == 15
+        dialog_pts.append(90)
+        message = types.Message(id=16,peer_id=types.PeerChannel(7),date=state(1).date,message="after recovery")
+        replies.extend([baseline,types.updates.ChannelDifference(16,[message],[],[],[],final=True)])
+        async with asyncio.timeout(3):
+            while replies:
+                await asyncio.sleep(0)
+        assert requests[-1].pts == 15
+        assert db.execute("SELECT post FROM posts WHERE source=?",(source,)).fetchone()[0] == 16
+        assert report(db)["accounts"][0]["last_possible_gap"]
+        await client._save_states_and_entities()
+        assert client.session.get_update_state(7).pts == 16
 
 
 @pytest.mark.asyncio

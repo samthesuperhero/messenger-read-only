@@ -78,7 +78,8 @@ async def login(cfg: Settings, db: sqlite3.Connection, account: str, reauthorize
     :param reauthorize: Require an existing registration before switching its session generation.
     :raises ValueError: Invalid input, missing label or rejected authorization.
     """
-    from .upstream import ProvisioningClient, prompt_phone
+    from telethon import types, utils
+    from .upstream import ProvisioningClient, carry_checkpoints, prompt_phone
 
     if not cfg.api_id:
         raise ValueError("set account.api_id and provision api_hash_file")
@@ -101,14 +102,30 @@ async def login(cfg: Settings, db: sqlite3.Connection, account: str, reauthorize
             await client.disconnect()
         if not path.is_file() or not path.stat().st_size:
             raise ValueError("missing session")
+        gap_at = None
+        if row:
+            if user_id != expected:
+                raise PermissionError("session identity mismatch")
+            channels = set()
+            for (source,) in db.execute("SELECT source FROM sources WHERE account=?",(account,)):
+                identifier,peer = utils.resolve_id(int(source))
+                if peer is types.PeerChannel:
+                    channels.add(identifier)
+            if not carry_checkpoints(cfg.session(account,row["session_generation"]),path,channels):
+                gap_at = time.time()
         # Disconnect flushes SQLite before the pointer becomes visible to the monitor.
         with db:
             if row:
-                changed = db.execute("UPDATE accounts SET session_generation=?,state='registered' WHERE id=? AND identity=? AND session_generation IS ?",(generation,account,user_id,row["session_generation"]))
+                changed = db.execute("""UPDATE accounts SET session_generation=?,state='registered',
+                                        gap_at=COALESCE(max(gap_at,?),?,gap_at)
+                                        WHERE id=? AND identity=? AND session_generation IS ?""",
+                                     (generation,gap_at,gap_at,account,user_id,row["session_generation"]))
                 if changed.rowcount != 1:
                     raise PermissionError("registration changed")
             else:
                 db.execute("INSERT INTO accounts(id,identity,session_generation) VALUES (?,?,?)",(account,user_id,generation))
+        if gap_at is not None:
+            print("WARNING: Prior update positions were incomplete. Check last_possible_gap in status.",file=sys.stderr)
     except BaseException:
         if authorized or getattr(client,"authorization_possible",False):
             print("WARNING: An upstream authorization may exist despite registration failure. "

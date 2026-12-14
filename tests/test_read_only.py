@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from telethon import TelegramClient, errors, functions as rpc, types
 from telethon.network.mtprotosender import MTProtoSender
+from telethon.network.requeststate import RequestState
 
 from messenger_read_only.cli import login
 from messenger_read_only.config import Settings
@@ -258,7 +259,8 @@ async def test_replacement_rollback(settings,ledger,capsys):
         assert not list(settings.session("duplicate").parent.iterdir())
         assert ledger.execute("SELECT session_generation FROM accounts").fetchone()[0] is None
         await login(settings,ledger,"existing",True)
-        assert not capsys.readouterr().err
+        assert "last_possible_gap" in capsys.readouterr().err
+        assert ledger.execute("SELECT gap_at FROM accounts").fetchone()[0]
         generation = ledger.execute("SELECT session_generation FROM accounts").fetchone()[0]
         assert generation and settings.session("existing",generation).is_file()
         assert old.read_bytes()==b"prior" and prior_wal.read_bytes()==b"prior-wal"
@@ -320,4 +322,79 @@ async def test_scoped_secondary_download(settings,tmp_path):
             with pytest.raises(PolicyDenied):
                 await client(rpc.auth.ExportAuthorizationRequest(4))
     finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage",["queued","pending","requeued"])
+async def test_canceled_export_is_not_replayed(settings,tmp_path,stage):
+    """Cancel an export before packing, after packing, or after requeue and run native reconnect.
+
+    :param settings: Test configuration with no real upstream credentials.
+    :param tmp_path: Private temporary session directory.
+    :param stage: Position of the native request state when the file task is canceled.
+    """
+    client = ReadClient(settings,tmp_path/"export.session",42,monitor=True)
+    with patch.object(client,"get_me",return_value=SimpleNamespace(id=42,bot=False)):
+        await client.verify()
+    client.admit_updates()
+    client._get_dc = AsyncMock(return_value=SimpleNamespace(id=4,ip_address="127.0.0.1",port=1))
+    client._connection = Mock()
+    sender = client._sender
+    sender._user_connected = True
+    sender._auto_reconnect_callback = None
+    admitted = asyncio.Event()
+    read = RequestState(rpc.updates.GetStateRequest())
+    sender._pending_state[10] = read
+
+    async def transfer(message,file,thumb):
+        """Start the real file sender authorization handshake.
+
+        :param message: Unused synthetic post.
+        :param file: Unused synthetic sink.
+        :param thumb: Unused rendition.
+        """
+        await client._create_exported_sender(4)
+
+    def send(request,ordered=False):
+        """Queue an actual export through the pinned sender, then release the test barrier.
+
+        :param request: Validated export from the download task.
+        :param ordered: Native request ordering flag.
+        :returns: Native result future.
+        """
+        future = native_send(request,ordered=ordered)
+        admitted.set()
+        return future
+
+    native_send = client._transport_send
+    client._transport_send = send
+    try:
+        with (patch.object(client,"download_media",transfer),patch.object(FileSender,"connect"),
+              patch.object(FileSender,"disconnect"),patch.object(sender,"_connect",new_callable=AsyncMock)):
+            task = asyncio.create_task(client.fetch_media(None,None,None))
+            try:
+                await asyncio.wait_for(admitted.wait(),2)
+                export = sender._send_queue._deque[0]
+                assert type(export.request) is rpc.auth.ExportAuthorizationRequest
+                if stage != "queued":
+                    batch,_ = await sender._send_queue.get()
+                    assert batch == [export]
+                    sender._pending_state[export.msg_id] = export
+                if stage == "requeued":
+                    await sender._reconnect(None)
+                    assert export in sender._send_queue._deque
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                await sender._reconnect(None)
+                assert list(sender._send_queue._deque) == [read]
+                assert export.future.cancelled()
+                assert not read.future.done()
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task,return_exceptions=True)
+    finally:
+        read.future.cancel()
         await client.disconnect()

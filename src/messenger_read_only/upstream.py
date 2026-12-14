@@ -4,12 +4,15 @@ import asyncio
 import copy
 import getpass
 import re
+import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
 import telethon
 from telethon import TelegramClient, errors, functions as rpc, types, utils
+from telethon._updates.messagebox import ENTRY_ACCOUNT
 from telethon.network.mtprotosender import MTProtoSender
 from telethon.tl.alltlobjects import LAYER
 
@@ -129,6 +132,34 @@ class FileSender(MTProtoSender):
         await super().send(rpc.InvokeWithLayerRequest(LAYER,connection))
 
 
+def carry_checkpoints(previous: Path, candidate: Path, channels: set[int]) -> bool:
+    """Seed a verified replacement session with the previous generation's committed positions.
+
+    :param previous: Private session of the previously registered human identity, opened read-only.
+    :param candidate: Disconnected, verified session for that same identity, before publication.
+    :param channels: Positive native channel IDs for registered sources under this account.
+    :returns: Whether a usable account and every requested channel position were available.
+        An unreadable old session leaves the candidate baseline intact. A candidate write failure aborts publication.
+    """
+    try:
+        with previous.open("rb") as file:
+            if file.read(16) != b"SQLite format 3\x00":
+                return False
+        with closing(sqlite3.connect(previous.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as old:
+            positions = old.execute("""SELECT u.id,u.pts,u.qts,u.date,u.seq,e.id,e.hash
+                                      FROM update_state u LEFT JOIN entities e ON e.id=-1000000000000-u.id
+                                      WHERE typeof(u.pts)='integer' AND u.pts>0 AND u.date>0""").fetchall()
+    except (OSError,sqlite3.Error):
+        return False
+    positions = [row for row in positions if row[0] == 0 or row[0] in channels]
+    with closing(sqlite3.connect(candidate.resolve().as_uri()+"?mode=rw",uri=True)) as new, new:
+        new.executemany("INSERT OR REPLACE INTO update_state(id,pts,qts,date,seq) VALUES (?,?,?,?,?)",
+                        (row[:5] for row in positions))
+        new.executemany("INSERT OR IGNORE INTO entities(id,hash) VALUES (?,?)",
+                        (row[5:] for row in positions if row[0] and row[5] is not None))
+    return {0,*channels} <= {row[0] for row in positions}
+
+
 class ReadClient(TelegramClient):
     """Check final RPCs immediately before the pinned sender serializes them.
 
@@ -155,6 +186,8 @@ class ReadClient(TelegramClient):
         self._batch_pending = False
         # The message box can filter nonzero-pts edits/deletions from difference results.
         self._difference_updates = ()
+        # Native channel ID to last safe PTS while membership and difference recovery are unresolved.
+        self._channel_recovery: dict[int,int] = {}
         self._admitted = asyncio.Event()
         # Only the foreground login task can issue the particular authentication step.
         self._login_task = None
@@ -219,11 +252,21 @@ class ReadClient(TelegramClient):
             raise PolicyDenied("secondary transport denied")
         for item in request if type(request) in (list,tuple) else (request,):
             self._check(item)
-        result = await super()._call(sender,request,ordered=ordered,flood_sleep_threshold=flood_sleep_threshold)
+        try:
+            result = await super()._call(sender,request,ordered=ordered,flood_sleep_threshold=flood_sleep_threshold)
+        except (errors.ChannelPrivateError,errors.ChannelInvalidError):
+            if self.inbox and type(request) is rpc.updates.GetChannelDifferenceRequest:
+                channel = request.channel.channel_id
+                source = str(utils.get_peer_id(types.PeerChannel(channel)))
+                if self.inbox.channel_gap(source,refresh=channel not in self._channel_recovery):
+                    self._channel_recovery.setdefault(channel,request.pts)
+            raise
         if self.inbox and isinstance(result,(types.updates.DifferenceTooLong,types.updates.ChannelDifferenceTooLong)):
             self.inbox.gap()
         if self.inbox and isinstance(result,(types.updates.Difference,types.updates.DifferenceSlice,types.updates.ChannelDifference)):
             self._difference_updates = result.other_updates
+        if type(request) is rpc.updates.GetChannelDifferenceRequest and getattr(result,"final",False):
+            self._channel_recovery.pop(request.channel.channel_id,None)
         return result
 
     async def fetch_media(self, message, file, thumb) -> None:
@@ -262,11 +305,28 @@ class ReadClient(TelegramClient):
                 authorization = await self(export)
             finally:
                 del self._exports[task]
+                self._forget_export(export)
             await sender.initialize_download(self._init_request,authorization)
             return sender
         except BaseException:
             await sender.disconnect()
             raise
+
+    def _forget_export(self, request) -> None:
+        """Remove an expired export from the pinned primary transport's replayable state.
+
+        :param request: Exact direct export admitted for the completed or canceled download task.
+        Runs synchronously on the sender loop. An already submitted packet may still reach Telegram.
+        """
+        queue = self._sender._send_queue._deque
+        for state in tuple(queue):
+            if state.request is request:
+                queue.remove(state)
+                state.future.cancel()
+        for message_id,state in tuple(self._sender._pending_state.items()):
+            if state.request is request:
+                del self._sender._pending_state[message_id]
+                state.future.cancel()
 
     async def _get_cdn_client(self, cdn_redirect):
         """Prevent creation of a secondary CDN client outside the guarded transport.
@@ -305,6 +365,9 @@ class ReadClient(TelegramClient):
             and not self._batch_pending and not self._updates_queue.overflow.is_set() and self._updates_error is None
         ):
             await super()._save_states_and_entities()
+            now = datetime.now(timezone.utc)
+            for channel,pts in self._channel_recovery.items():
+                self.session.set_update_state(channel,types.updates.State(pts,0,now,0,0))
         elif not self._monitor and self._verified:
             _, channels = self._message_box.session_state()
             for channel,pts in channels.items():
@@ -336,6 +399,28 @@ class ReadClient(TelegramClient):
         self._batch_pending = False
         return []
 
+    def resume_channel_recovery(self) -> None:
+        """Restore old channel positions after a complete membership refresh and wake catch-up.
+
+        Retain the old durable position until a final difference arrives. Confirmed membership
+        and a current entity hash are required before sending another difference request.
+        """
+        if not self.inbox:
+            return
+        pending = self._message_box.getting_diff_for
+        resumed = False
+        for channel,pts in self._channel_recovery.items():
+            source = str(utils.get_peer_id(types.PeerChannel(channel)))
+            if channel in pending or not self._mb_entity_cache.get(channel) or not self.inbox.db.execute(
+                    "SELECT 1 FROM active_sources WHERE account=? AND source=?",(self.inbox.account,source)).fetchone():
+                continue
+            self._message_box.map.pop(channel,None)
+            self._message_box.try_set_channel_state(channel,pts)
+            self._message_box.try_begin_get_diff(channel,"membership verified after channel access failure")
+            resumed = True
+        if resumed and self._updates_queue.empty():
+            self._updates_queue.put_nowait(types.UpdatesTooLong())
+
     async def catch_up(self) -> None:
         """Request account and known monitored channel differences on startup and reconnect."""
         if self.inbox:
@@ -347,8 +432,11 @@ class ReadClient(TelegramClient):
                         self._message_box.try_begin_get_diff(channel,"monitored channel recovery")
                     else:
                         self.inbox.gap()
-        # Do not block startup on a full queue before the first dequeue.
-        self._updates_queue.put_nowait(types.UpdatesTooLong())
+        if asyncio.current_task() is self._updates_handle:
+            # The initial native loop checks differences before dequeuing live traffic.
+            self._message_box.try_begin_get_diff(ENTRY_ACCOUNT,"account startup recovery")
+        else:
+            self._updates_queue.put_nowait(types.UpdatesTooLong())
 
     async def wait_for_disconnect(self) -> None:
         """Stop the monitor on queue saturation and recover through existing difference handling."""

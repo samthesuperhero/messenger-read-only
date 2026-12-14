@@ -110,7 +110,8 @@ class Monitor:
             self.clients[account] = client
             self.state(account, "online")
             workers = (asyncio.create_task(client.wait_for_disconnect()),
-                       asyncio.create_task(maintain(self.db,account,client,self.cfg.directory_refresh_minutes)))
+                        asyncio.create_task(maintain(self.db,account,client,self.cfg.directory_refresh_minutes,
+                                                     client.resume_channel_recovery)))
             try:
                 done,_ = await asyncio.wait(workers,return_when=asyncio.FIRST_COMPLETED)
                 for task in done:

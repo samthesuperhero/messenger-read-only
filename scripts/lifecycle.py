@@ -511,7 +511,7 @@ def approve_packages(inventory: str) -> None:
     path = LIFE/"rpm-inventory.txt"
     if path.is_file() and path.read_text() == inventory:
         return
-    print("Target Fedora package inventory for approval",inventory,sep="\n",flush=True)
+    print("Target Fedora package inventory for full dependency review before approval",inventory,sep="\n",flush=True)
     if not sys.stdin.isatty() or input("Approve these installed RPM versions and sources? [yes/no] ").strip().lower() != "yes":
         raise ValueError("target RPM inventory requires operator approval")
     atomic(path,inventory.encode())

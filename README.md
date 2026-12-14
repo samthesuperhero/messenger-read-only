@@ -154,7 +154,7 @@ Attachments download on first access and expire after 60 idle days by default. T
 
 The upstream client denies unapproved requests, including read receipts, reactions, membership changes and content writes. Only the interactive CLI can log in a user. An authorized attachment download may extend the existing session to the file’s data center.
 
-Release 0.1.5 stages monitored updates in SQLite before dispatch and requests missed changes after verified reconnects. Check `status` for `ingestion_failed`, `pending_updates` and `last_possible_gap`. See [recovery and upgrade guidance](docs/OPERATIONS.md) before applying migration 0008. Backfill can recover accessible snapshots but cannot reconstruct all missed edits or deletions.
+Release 0.1.6 stages monitored updates in SQLite and requests missed changes after verified reconnects. Reauthorization carries forward saved positions for the same human account. Missing positions and channel access errors are reported through `last_possible_gap` in `status`. Review `ingestion_failed` and `pending_updates` alongside the gap timestamp. Backfill can recover accessible snapshots. Historical edits and deletions may be irrecoverable. See [recovery and upgrade guidance](docs/OPERATIONS.md).
 
 The service keeps retrying failed callbacks. Inspect blocked work with `delivery-list reader` for the example consumer. Acknowledged payloads expire after 7 days, terminal jobs after 30 days and settled event IDs after at least 90 days by default. Pending work never expires automatically. See [operational controls](docs/OPERATIONS.md) for safe retry, explicit abandonment and configurable resource limits.
 

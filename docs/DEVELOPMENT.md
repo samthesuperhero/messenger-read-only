@@ -52,4 +52,12 @@ The deployment bootstrap uses the checked-in pip wheel with a SHA-256 check befo
 
 The development host runs Windows and Git Bash. Local verification used CPython 3.14, the installed portable account client and the Python implementations from the approved Linux HTTP dependency wheels. Live HTTP tests exercised actual loopback sockets. Account updates, history and media source reads used fixtures. The Fedora-native extension modules, systemd activation, root provisioning, full removal and credentialed upstream behavior require a disposable deployment host. See the [verification record](DEVLOG.md).
 
-Build the product wheel with the approved build environment after a versioned source change. Use `python -m pip wheel --no-index --no-deps --no-build-isolation -w wheelhouse .` with SOURCE_DATE_EPOCH=315532800. Verify its contents and update requirements-product.lock with its new digest. Dependency changes require an explicit D012 revision.
+Build the product wheel with the approved build environment after a versioned source change. Use `python -m pip wheel --no-index --no-deps --no-build-isolation -w wheelhouse .` with SOURCE_DATE_EPOCH=315532800. Verify its contents and update requirements-product.lock with its new digest.
+
+## Dependency review
+
+The exact versions and SHA-256 hashes in the runtime, build and test locks are the approved baseline, including all transitive Python dependencies. Install only from the offline wheelhouse using the locks. Package metadata pins the direct runtime and build dependencies. The product lock tracks the application release and its build digest.
+
+Before changing any dependency version, artifact hash, source or approved host RPM, inventory the complete dependency delta and sources. Review advisories, licenses, compatibility and recovery implications for the full closure. Compare the bundle to the locks, verify an offline install, and run the applicable regression and Fedora acceptance checks. For a Telethon change, review the pinned sender queue, pending state and reconnect, session SQLite schema, authorization and difference handling before accepting the new version. Record evidence and obtain explicit operator approval under D012 and D021 before adopting a changed baseline. The Fedora host receipt records the exact approved RPM set, including the runtime it supplies. A changed installed set requires that same full review before operator approval.
+
+Deferred review findings and their acceptance conditions are tracked in the [development roadmap](ROADMAP.md).

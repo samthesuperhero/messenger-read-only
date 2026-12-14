@@ -96,19 +96,25 @@ async def refresh(db,account,client):
     return True
 
 
-async def maintain(db,account,client,minutes):
+async def maintain(db,account,client,minutes,after_refresh=None):
     """Handle operator tickets and scheduled refreshes until disconnection.
 
     :param db: Shared daemon connection after initial discovery.
     :param account: Registered label for this worker only.
     :param client: Verified running client used for all reads.
     :param minutes: Positive interval between successful scans.
+    :param after_refresh: Optional synchronous callback after a verified snapshot is published.
     """
     due = time.monotonic()+minutes*60
     while True:
         await asyncio.sleep(1)
         if time.monotonic() >= due or db.execute("SELECT 1 FROM directory_state WHERE account=? AND requested>completed",(account,)).fetchone():
-            due = time.monotonic()+minutes*60 if await refresh(db,account,client) else 0
+            if await refresh(db,account,client):
+                if after_refresh:
+                    after_refresh()
+                due = time.monotonic()+minutes*60
+            else:
+                due = 0
 
 
 def online(db,account):
