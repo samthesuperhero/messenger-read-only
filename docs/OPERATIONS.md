@@ -126,7 +126,7 @@ Review `status` for pending, blocked and retained abandoned counts and grouped e
 
 ## Consumer compatibility
 
-When upgrading from a release earlier than 0.1.4, coordinate with consumer owners. Readers must accept additional fields on envelope 0.1 and handle older messages without the four ordering fields. The consumer guide and contract directory can be distributed together. The comparison example is optional. Existing retry bytes and job keys survive the migration. New observations start at sequence 1 for each account and source independently. A number skipped by one destination can belong to another destination’s backfill. Gaps alone do not establish data loss.
+When upgrading from a release earlier than 0.1.4, coordinate with consumer owners. Readers must accept additional fields on envelope 0.1 and handle older messages without the four ordering fields. Distribute the complete [consumer handover folder](../contract/README.md). Existing retry bytes and job keys survive the migration. New observations start at sequence 1 for each account and source independently. A number skipped by one destination can belong to another destination’s backfill. Gaps alone do not establish data loss.
 
 The database now holds the counter history. Include it in the same consistent backup as pending work. A rollback, restore or replacement of durable state can reuse sequence numbers. Before resuming after such a reset, coordinate a reconciliation or rebuild with each consumer and preserve known deletion markers. A historical scan cannot recover every deleted post.
 

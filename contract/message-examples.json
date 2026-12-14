@@ -1,0 +1,83 @@
+{
+  "examples": [
+    {
+      "name": "live_text",
+      "endpoint": "live",
+      "event": {
+        "version": "0.1",
+        "event_id": "sample-text",
+        "kind": "post.created",
+        "account_id": "account-demo",
+        "source_id": "source-demo",
+        "post_id": "210",
+        "observed_at": "12.12.2026 14:40:02",
+        "source_sequence": 9007199254740993,
+        "message_created_at": "12.12.2026 14:40:00",
+        "message_edited_at": null,
+        "delivery_mode": "live",
+        "job_id": null,
+        "payload": {"_": "Message", "id": 210, "date": "12.12.2026 14:40:00", "message": "The notes are ready."},
+        "attachments": []
+      }
+    },
+    {
+      "name": "backfill_audio_with_caption",
+      "endpoint": "history",
+      "event": {
+        "version": "0.1",
+        "event_id": "sample-audio",
+        "kind": "post.snapshot",
+        "account_id": "account-demo",
+        "source_id": "source-demo",
+        "post_id": "211",
+        "observed_at": "12.12.2026 15:00:00",
+        "source_sequence": 9007199254740994,
+        "message_created_at": "12.12.2026 14:41:00",
+        "message_edited_at": null,
+        "delivery_mode": "backfill",
+        "job_id": "job-demo",
+        "payload": {
+          "_": "Message",
+          "id": 211,
+          "date": "12.12.2026 14:41:00",
+          "message": "Meeting recording",
+          "media": {"_": "MessageMediaDocument", "document": {"_": "Document", "id": 9007199254741993}}
+        },
+        "attachments": [
+          {
+            "id": "sample-file",
+            "download_path": "/v1/attachments/sample-file",
+            "filename": "recording.ogg",
+            "media_type": "audio/ogg",
+            "size_bytes": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "service_action_without_text",
+      "endpoint": "live",
+      "event": {
+        "version": "0.1",
+        "event_id": "sample-service",
+        "kind": "post.created",
+        "account_id": "account-demo",
+        "source_id": "source-demo",
+        "post_id": "212",
+        "observed_at": "12.12.2026 15:01:01",
+        "source_sequence": 9007199254740995,
+        "message_created_at": "12.12.2026 15:01:00",
+        "message_edited_at": null,
+        "delivery_mode": "live",
+        "job_id": null,
+        "payload": {
+          "_": "MessageService",
+          "id": 212,
+          "date": "12.12.2026 15:01:00",
+          "action": {"_": "ExampleUnknownAction", "details": {"value": "Preserve this unfamiliar object"}}
+        },
+        "attachments": []
+      }
+    }
+  ]
+}

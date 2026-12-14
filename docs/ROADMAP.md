@@ -16,3 +16,14 @@ The operator deferred the remaining work from both reviews on 14.12.2026. The in
 | 10 — Synchronous cache sweep | Measure sweep duration when attachment use grows. If requests stall, process bounded batches and retain the existing lease and cutoff checks. |
 | 11 — Backfill date ordering | Keep the date-descending history assumption pending evidence of an out-of-order native message date in a live history response. If confirmed, test pagination and recovery across the affected boundary. |
 | 12 — Immediate login success | Track as login hardening. If this branch becomes applicable to the provisioning flow, verify the human identity and phone before any registration is published. Preserve the existing operator warning and logout policy. |
+
+## New findings from the third review
+
+| Finding | Deferred work |
+| --- | --- |
+| 1 — Raw peer ID collisions during channel recovery | Resolve saved channel positions and difference requests with typed peer keys. Test startup and reconnect with a user and channel sharing a raw ID, including a private update immediately before recovery. Verify a bad peer lookup cannot stop other accounts. |
+| 2 — Premature backfill completion | Distinguish normal history exhaustion and the requested date cutoff from abnormal pagination. Test duplicate IDs, all-empty pages and a cursor that stops advancing. Retry or report incomplete history when progress cannot be established. |
+| 3 — Webpage attachment selection mismatch | Use the same media and rendition for metadata, validation and download. Cover photo-only, document-only and mixed previews, including different renditions with the same byte length. |
+| 4 — Attachment cache disk limits | Bound bytes per download and aggregate cache usage, reserve free space before admission and expose storage pressure. Cover known and unknown attachment sizes. Revisit before enabling bulk attachment downloads. |
+| 5 — Warm attachment stream limits | Bound concurrent attachment streams globally and per consumer. Verify bounded waiting and file cleanup when a reader times out or disconnects. Keep upstream download quotas separate. |
+| 6 — Backfill generated-work limits | Bound generated results or pending callback bytes and pause scanning under storage pressure. Preserve admitted deliveries and resume from the saved cursor. Revisit before large or overlapping historical imports. |
