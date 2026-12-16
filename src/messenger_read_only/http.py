@@ -12,10 +12,11 @@ import aiohttp
 from aiohttp import web
 from telethon import errors
 
-from .config import Policy, secret
+from .config import Policy, label, secret, source_id, stamp
 from .events import JobLimit, job_status, request_job
 from .media import MediaCache
-from .upstream import PolicyDenied
+from .profiles import details
+from .upstream import PolicyDenied, ReadClient
 
 
 # Typed key carrying only the authenticated consumer label through one request.
@@ -31,12 +32,13 @@ def problem(status: int, code: str) -> web.Response:
     return web.json_response({"error":{"code":code,"message":code.replace("_"," ")}},status=status)
 
 
-def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Policy()) -> web.Application:
+def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Policy(), clients: dict[str, ReadClient] | None = None) -> web.Application:
     """Construct a loopback app with per-request identity and subscription checks.
 
     :param db: Event-loop-owned durable state.
     :param cache: Shared manager of scoped byte downloads.
     :param policy: Shared admission limits for history requests.
+    :param clients: Live monitor registry. Missing accounts cannot serve profiles.
     :returns: Unbound application; caller owns runner lifecycle.
     """
     @web.middleware
@@ -82,6 +84,43 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
         if request.path == "/ready":
             db.execute("SELECT 1 FROM migrations WHERE version=1").fetchone()
         return web.json_response({"status":"ready" if request.path == "/ready" else "alive"})
+
+    async def profile(request: web.Request) -> web.Response:
+        """Read a subscribed profile with bounded latency and recheck access after I/O.
+
+        :param request: Authenticated GET with exact account and source path segments.
+        :returns: Uncached details, opaque absence or a sanitized transient error.
+        """
+        account = label(request.match_info["account"])
+        source = request.match_info["source"]
+        signed = source_id(source)
+
+        def scope():
+            """Return kind and directory timestamp only for the caller's active grant."""
+            row = db.execute("""SELECT kind,checked FROM routes JOIN active_sources USING(account,source)
+                                JOIN directory USING(account,source) JOIN directory_state USING(account)
+                                WHERE consumer=? AND account=? AND source=?""",(request[CONSUMER],account,source)).fetchone()
+            if not row or row["checked"] is None:
+                raise KeyError
+            return row["kind"],stamp(row["checked"])
+
+        kind, checked = scope()
+        client = clients.get(account) if clients else None
+        if client is None:
+            return problem(503,"source_temporarily_unavailable")
+        try:
+            async with asyncio.timeout(15):
+                data = await details(client,signed,kind)
+        except (errors.ChannelPrivateError,errors.ChatIdInvalidError,errors.ChannelInvalidError,errors.UserIdInvalidError):
+            return problem(404,"not_found")
+        except (errors.RPCError,OSError,ValueError,TypeError):
+            return problem(503,"source_temporarily_unavailable")
+        if scope()[0] != kind:
+            return problem(404,"not_found")
+        if clients.get(account) is not client:
+            return problem(503,"source_temporarily_unavailable")
+        data.update(account_id=account,source_id=source,kind=kind,directory_checked_at=checked)
+        return web.json_response(data,headers={"Cache-Control":"no-store"})
 
     async def submit(request: web.Request) -> web.Response:
         """Accept a scoped and idempotent history request after durable commit.
@@ -137,6 +176,7 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
 
     for path in ("/health","/ready","/version"):
         app.router.add_get(path,health)
+    app.router.add_get("/v1/accounts/{account}/sources/{source}",profile,allow_head=False)
     app.router.add_post("/v1/backfills",submit)
     app.router.add_get("/v1/backfills/{job}",progress)
     app.router.add_get("/v1/attachments/{file}",download,allow_head=False)

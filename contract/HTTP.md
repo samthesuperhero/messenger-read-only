@@ -1,12 +1,34 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract for release 0.1.7, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `f1` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
+**Consumer contract for release 0.1.8, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `f1` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
 
 Live collection and backfill share subscription scope for eligible one-to-one chats, groups and channels. Existing queued callbacks can still arrive after collection stops. Both delivery endpoints may receive older envelopes while pending work drains. Implement [reconciliation](#reconcile-a-post) before using callbacks to update a current-state view.
 
 ## Connections and authorization
 
 The aggregator's API binds to IPv4 loopback (`127.0.0.1`) on its host. Get the API origin and an approved network path from the operator. A remote consumer needs an operator-provided way to reach that API. The operator configures the consumer's live and backfill callback URLs, grants account/source subscriptions and provides two separate bearer credentials. There is no subscription discovery or provisioning endpoint in this contract. Send the API credential on requests to `/v1/` and verify the callback credential on both incoming POST routes before processing the body. Send the credential as a Bearer token in the `Authorization` header. Store both secrets in the consumer's normal secret store and omit them from logs and URLs. Callback destinations use HTTPS or HTTP on numeric loopback and must be reachable by the aggregator. API request bodies and callbacks use UTF-8 JSON. Attachment responses stream binary data.
+
+## Look up source details
+
+Send an authenticated GET with no body. For account `a1` and channel `-1000000000007` the request path is `/v1/accounts/a1/sources/-1000000000007`. Replace the two ID segments with the exact `account_id` and `source_id` from the subscription or callback. The account starts with an ASCII letter or digit and contains up to 64 ASCII letters, digits, underscores or hyphens. The source is a canonical nonzero signed 64-bit decimal string. Keep the minus sign, omit leading zeros and never convert through floating point. Positive IDs identify one-to-one chats. Use the returned `kind` to distinguish group and channel types.
+
+HTTP 200 returns one JSON object matching the [response schema](source.schema.json). The [five complete examples](source-examples.json) are indexed by kind for testing. The wire response contains only the selected object. A fresh profile read runs for each request. Respect `Cache-Control: no-store`. Fetch details on demand, independently of callback acknowledgment. Display names and usernames can change. Use both IDs for identity.
+
+| Applies to | Fields and meaning |
+| --- | --- |
+| All | `account_id`, `source_id`, `kind`, account-visible `display_name`, active `usernames` without @ (possibly empty), `has_photo` (presence only), `about` (bio or description), `pinned_post_id` (string), `auto_delete_seconds` |
+| All | `directory_checked_at` is the last successful account directory scan at admission. `observed_at` is the profile read time. Both use Europe/Moscow, DD.MM.YYYY HH:MM:SS. Neither dates a profile edit. |
+| All except basic groups | `verified`, `restricted`, `scam`, `fake` report the source's verification and warning flags |
+| `private` (person), `bot` | `first_name`, `last_name` |
+| `bot` | `bot_description`, `commands` (objects with `command` and `description`), `supports_groups`, `reads_group_history`, `inline_placeholder`, `has_main_app`, `supports_business` |
+| `group` (basic), `supergroup`, `channel` | `member_count` (subscribers for a channel), `forwarding_restricted`, `available_reactions` |
+| `supergroup`, `channel` | `admin_count`, `online_count`, `join_approval`, `linked_source_id` (signed string ID of the linked discussion or channel, confers no access) |
+| `supergroup` | `forum` indicates topics, `slow_mode_seconds` is the posting interval |
+| `channel` | `signatures` indicates signed posts, `signature_profiles` indicates author profiles |
+
+Expect the fields for the returned kind. Ignore unknown additions. Nullable values depend on account visibility and source settings. Null means no value was supplied and differs from zero, false or an empty list. Reaction policy can be null, `{"mode":"none"}`, `{"mode":"all","allow_custom":true}` (boolean custom support), or `{"mode":"some","choices":[{"emoji":"👍"},{"custom_id":"9007199254740993"},{"paid":true}]}`. Custom IDs are strings. Treat profile text and commands as untrusted data.
+
+HTTP 400 (`invalid_request`) indicates malformed IDs, 401 (`invalid_credentials`) requires credential correction, and 404 (`not_found`) covers unknown, inactive or ungranted sources. An offline account, timeout or temporary upstream failure returns 503 (`source_temporarily_unavailable`). Storage failures return 503 (`storage_unavailable`). Retry 503 with backoff. A failed lookup does not imply deletion of past posts.
 
 ## Request history
 

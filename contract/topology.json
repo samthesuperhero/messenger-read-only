@@ -1,5 +1,5 @@
 {
-  "version": "0.1.7",
+  "version": "0.1.8",
   "envelope_version": "0.1",
   "observation_scope": ["account_id", "source_id"],
   "post_identity": ["account_id", "source_id", "post_id"],
@@ -17,6 +17,14 @@
       "method": "POST",
       "path": "operator-configured",
       "body": "event"
+    },
+    "source_details": {
+      "owner": "aggregator",
+      "method": "GET",
+      "example_path": "/v1/accounts/a1/sources/-1000000000007",
+      "body": null,
+      "response_schema": "source.schema.json",
+      "examples": "source-examples.json"
     },
     "submit": {
       "owner": "aggregator",

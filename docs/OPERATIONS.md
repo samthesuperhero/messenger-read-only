@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.7 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.8 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -139,6 +139,10 @@ Treat every session generation as a credential. A crash or cleanup error can lea
 ## Upgrade to 0.1.6
 
 Follow the protected backup and update steps above. This release uses the existing migration ledger through 0008. After reauthorization, check `status` for the account's gap marker and review the journal if a channel is suspended. A fresh verified directory scan can resume channel collection and retry differences from a saved position. Upstream access and available history still determine which events can be recovered.
+
+## Upgrade to 0.1.8
+
+Follow the existing backup and update procedure. Upgrades from 0.1.7 keep schema 0009, configuration, credentials and callback format unchanged. For earlier versions apply the migration precautions below. Verify the release with `GET /version`. With the account online, use a granted pair and the existing API credential to check [source details](../contract/HTTP.md#look-up-source-details). Verify 404 with an ungranted consumer. Keep credentials and returned profiles out of logs. A 503 can indicate a disconnected account or a rate limit. Check account status and back off before retrying. A missing directory entry can require an operator refresh. Rollback to 0.1.7 removes this route.
 
 ## Upgrade to 0.1.7
 

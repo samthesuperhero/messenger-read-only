@@ -22,7 +22,7 @@ async def serve(cfg: Settings, db: sqlite3.Connection) -> None:
     """
     monitor = Monitor(cfg,db)
     cache = MediaCache(cfg.cache,db,cfg.days,monitor.fetch,cfg.policy)
-    runner = web.AppRunner(application(db,cache,cfg.policy),access_log=None,shutdown_timeout=10)
+    runner = web.AppRunner(application(db,cache,cfg.policy,monitor.clients),access_log=None,shutdown_timeout=10)
     await runner.setup()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

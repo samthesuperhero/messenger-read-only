@@ -32,6 +32,7 @@ READS = frozenset({
     rpc.PingRequest, rpc.help.GetConfigRequest,
     rpc.users.GetUsersRequest, rpc.channels.GetChannelsRequest, rpc.messages.GetChatsRequest,
     rpc.updates.GetStateRequest, rpc.updates.GetDifferenceRequest, rpc.updates.GetChannelDifferenceRequest,
+    rpc.users.GetFullUserRequest, rpc.messages.GetFullChatRequest, rpc.channels.GetFullChannelRequest,
     rpc.messages.GetDialogsRequest, rpc.messages.GetHistoryRequest,
     rpc.messages.GetMessagesRequest, rpc.channels.GetMessagesRequest, rpc.upload.GetFileRequest,
 })

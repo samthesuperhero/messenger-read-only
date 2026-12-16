@@ -1,0 +1,426 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Source details",
+  "type": "object",
+  "properties": {
+    "account_id": {
+      "type": "string"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "display_name": {
+      "type": "string"
+    },
+    "directory_checked_at": {
+      "type": "string",
+      "pattern": "^[0-9]{2}\\.[0-9]{2}\\.[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$"
+    },
+    "observed_at": {
+      "type": "string",
+      "pattern": "^[0-9]{2}\\.[0-9]{2}\\.[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$"
+    },
+    "usernames": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "has_photo": {
+      "type": "boolean"
+    },
+    "about": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pinned_post_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[1-9][0-9]*$"
+    },
+    "auto_delete_seconds": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "first_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "last_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "bot_description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "commands": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "required": [
+          "command",
+          "description"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "inline_placeholder": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "member_count": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "admin_count": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "online_count": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "slow_mode_seconds": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "linked_source_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^-[1-9][0-9]*$"
+    },
+    "available_reactions": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "none"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "mode",
+            "allow_custom"
+          ],
+          "properties": {
+            "mode": {
+              "const": "all"
+            },
+            "allow_custom": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "mode",
+            "choices"
+          ],
+          "properties": {
+            "mode": {
+              "const": "some"
+            },
+            "choices": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "emoji"
+                    ],
+                    "properties": {
+                      "emoji": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "custom_id"
+                    ],
+                    "properties": {
+                      "custom_id": {
+                        "type": "string",
+                        "pattern": "^[1-9][0-9]*$"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "paid"
+                    ],
+                    "properties": {
+                      "paid": {
+                        "const": true
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "verified": {
+      "type": "boolean"
+    },
+    "restricted": {
+      "type": "boolean"
+    },
+    "scam": {
+      "type": "boolean"
+    },
+    "fake": {
+      "type": "boolean"
+    },
+    "supports_groups": {
+      "type": "boolean"
+    },
+    "reads_group_history": {
+      "type": "boolean"
+    },
+    "has_main_app": {
+      "type": "boolean"
+    },
+    "supports_business": {
+      "type": "boolean"
+    },
+    "forwarding_restricted": {
+      "type": "boolean"
+    },
+    "join_approval": {
+      "type": "boolean"
+    },
+    "forum": {
+      "type": "boolean"
+    },
+    "signatures": {
+      "type": "boolean"
+    },
+    "signature_profiles": {
+      "type": "boolean"
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "kind": {
+          "const": "private"
+        },
+        "source_id": {
+          "pattern": "^[1-9][0-9]{0,18}$"
+        }
+      },
+      "required": [
+        "account_id",
+        "directory_checked_at",
+        "observed_at",
+        "usernames",
+        "has_photo",
+        "about",
+        "pinned_post_id",
+        "auto_delete_seconds",
+        "verified",
+        "restricted",
+        "scam",
+        "fake",
+        "last_name",
+        "source_id",
+        "display_name",
+        "first_name",
+        "kind"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "bot"
+        },
+        "source_id": {
+          "pattern": "^[1-9][0-9]{0,18}$"
+        }
+      },
+      "required": [
+        "account_id",
+        "directory_checked_at",
+        "observed_at",
+        "usernames",
+        "has_photo",
+        "about",
+        "pinned_post_id",
+        "auto_delete_seconds",
+        "verified",
+        "restricted",
+        "scam",
+        "fake",
+        "last_name",
+        "source_id",
+        "display_name",
+        "first_name",
+        "bot_description",
+        "commands",
+        "supports_groups",
+        "reads_group_history",
+        "inline_placeholder",
+        "has_main_app",
+        "supports_business",
+        "kind"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "group"
+        },
+        "source_id": {
+          "pattern": "^-[1-9][0-9]{0,18}$"
+        }
+      },
+      "required": [
+        "account_id",
+        "directory_checked_at",
+        "observed_at",
+        "usernames",
+        "has_photo",
+        "about",
+        "pinned_post_id",
+        "auto_delete_seconds",
+        "member_count",
+        "forwarding_restricted",
+        "available_reactions",
+        "source_id",
+        "display_name",
+        "kind"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "supergroup"
+        },
+        "source_id": {
+          "pattern": "^-[1-9][0-9]{0,18}$"
+        }
+      },
+      "required": [
+        "account_id",
+        "directory_checked_at",
+        "observed_at",
+        "usernames",
+        "has_photo",
+        "about",
+        "pinned_post_id",
+        "auto_delete_seconds",
+        "member_count",
+        "forwarding_restricted",
+        "available_reactions",
+        "verified",
+        "restricted",
+        "scam",
+        "fake",
+        "join_approval",
+        "admin_count",
+        "online_count",
+        "source_id",
+        "display_name",
+        "linked_source_id",
+        "forum",
+        "slow_mode_seconds",
+        "kind"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "channel"
+        },
+        "source_id": {
+          "pattern": "^-[1-9][0-9]{0,18}$"
+        }
+      },
+      "required": [
+        "account_id",
+        "directory_checked_at",
+        "observed_at",
+        "usernames",
+        "has_photo",
+        "about",
+        "pinned_post_id",
+        "auto_delete_seconds",
+        "member_count",
+        "forwarding_restricted",
+        "available_reactions",
+        "verified",
+        "restricted",
+        "scam",
+        "fake",
+        "join_approval",
+        "admin_count",
+        "online_count",
+        "source_id",
+        "display_name",
+        "linked_source_id",
+        "signatures",
+        "signature_profiles",
+        "kind"
+      ]
+    }
+  ]
+}

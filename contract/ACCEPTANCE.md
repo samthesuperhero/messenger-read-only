@@ -9,6 +9,12 @@ Use a local stand-in for the aggregator and synthetic credentials. Exercise the 
 3. Deliver the same event concurrently or simulate a timeout after commit and retry it. Verify both accepted copies return 2xx and storage shows one receipt and one application effect. Inject a failure before commit and verify a retryable response with no partial update. Repeat after restarting the consumer.
 4. Replay every case in [reconciliation.json](reconciliation.json) and check the expected winner after each arrival. Verify that a stale snapshot cannot undo a newer edit, a tombstone prevents resurrection and a missing sequence number does not hold up other events. Send the same post ID on different accounts or sources and verify independent projections.
 
+## Source details
+
+1. Use the [lookup path](HTTP.md#look-up-source-details) with the API bearer credential and both exact IDs. Test both signs and the same source on two accounts. Never use the callback credential for this GET.
+2. Serve each [example](source-examples.json) individually. Validate against the [source schema](source.schema.json). Check nulls, empty handles, large custom IDs, command text and reaction modes. Never infer a grant from a linked source ID.
+3. Simulate 400, 401, 404 and 503. Back off on temporary failures. Confirm callback acknowledgment proceeds independently and historical posts survive failed lookups.
+
 ## Backfill requests and progress
 
 1. Submit a valid request with the API bearer credential and a durable idempotency key. Simulate a lost response and retry with the same key and same arguments. Verify the existing job is reused. Surface a 409 when the same key is reused with different arguments.

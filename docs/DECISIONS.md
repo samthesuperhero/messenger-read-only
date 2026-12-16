@@ -127,3 +127,7 @@ The operator explicitly approved one-to-one chats with people and bots as source
 ## D024 — Self-contained consumer handover, 14.12.2026
 
 The operator requested a copyable provider-neutral contract for a consumer's coding agent. Use the existing contract directory as the handover so it can carry the canonical HTTP guide, an agent prompt, acceptance scenarios, schemas and synthetic fixtures together. Keep operator and upstream implementation detail in the product repository. Consumer agents can implement against the wire and run offline tests from the handover alone. This changes documentation and examples with release 0.1.7 and envelope 0.1 unchanged.
+
+## D025 — On-demand source details, 16.12.2026
+
+Accepted. The operator selected the full field bundle C and mandatory account and signed source IDs. A directory-only response lacks biographies and group settings. Use three additional read-only profile methods through verified clients, check active subscriptions on both sides of the read and project selected fields only. Do not persist full results or expose unrelated peers. Keep the existing database and envelope 0.1. Ship the additive endpoint and handover together in 0.1.8 under D024. See the development log for verification.

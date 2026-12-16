@@ -1,0 +1,137 @@
+{
+  "private": {
+    "account_id": "a1",
+    "directory_checked_at": "16.12.2026 12:00:00",
+    "observed_at": "16.12.2026 12:03:02",
+    "usernames": [],
+    "has_photo": false,
+    "about": null,
+    "pinned_post_id": null,
+    "auto_delete_seconds": null,
+    "verified": false,
+    "restricted": false,
+    "scam": false,
+    "fake": false,
+    "last_name": null,
+    "source_id": "7",
+    "display_name": "Sam",
+    "first_name": "Sam",
+    "kind": "private"
+  },
+  "bot": {
+    "account_id": "a1",
+    "directory_checked_at": "16.12.2026 12:00:00",
+    "observed_at": "16.12.2026 12:03:02",
+    "usernames": [
+      "helper_bot"
+    ],
+    "has_photo": false,
+    "about": null,
+    "pinned_post_id": null,
+    "auto_delete_seconds": null,
+    "verified": false,
+    "restricted": false,
+    "scam": false,
+    "fake": false,
+    "last_name": null,
+    "source_id": "8",
+    "display_name": "Helper",
+    "first_name": "Helper",
+    "bot_description": "Help desk",
+    "commands": [
+      {
+        "command": "help",
+        "description": "List commands"
+      }
+    ],
+    "supports_groups": true,
+    "reads_group_history": false,
+    "inline_placeholder": null,
+    "has_main_app": false,
+    "supports_business": false,
+    "kind": "bot"
+  },
+  "group": {
+    "account_id": "a1",
+    "directory_checked_at": "16.12.2026 12:00:00",
+    "observed_at": "16.12.2026 12:03:02",
+    "usernames": [],
+    "has_photo": false,
+    "about": null,
+    "pinned_post_id": null,
+    "auto_delete_seconds": 86400,
+    "member_count": 18,
+    "forwarding_restricted": false,
+    "available_reactions": {
+      "mode": "none"
+    },
+    "source_id": "-7",
+    "display_name": "Book club",
+    "kind": "group"
+  },
+  "supergroup": {
+    "account_id": "a1",
+    "directory_checked_at": "16.12.2026 12:00:00",
+    "observed_at": "16.12.2026 12:03:02",
+    "usernames": [],
+    "has_photo": false,
+    "about": null,
+    "pinned_post_id": null,
+    "auto_delete_seconds": null,
+    "member_count": 18,
+    "forwarding_restricted": false,
+    "available_reactions": {
+      "mode": "all",
+      "allow_custom": false
+    },
+    "verified": false,
+    "restricted": false,
+    "scam": false,
+    "fake": false,
+    "join_approval": false,
+    "admin_count": 2,
+    "online_count": null,
+    "source_id": "-1000000000009",
+    "display_name": "Discussion",
+    "linked_source_id": "-1000000000007",
+    "forum": true,
+    "slow_mode_seconds": 10,
+    "kind": "supergroup"
+  },
+  "channel": {
+    "account_id": "a1",
+    "directory_checked_at": "16.12.2026 12:00:00",
+    "observed_at": "16.12.2026 12:03:02",
+    "usernames": [],
+    "has_photo": false,
+    "about": "Local news",
+    "pinned_post_id": "42",
+    "auto_delete_seconds": null,
+    "member_count": 18,
+    "forwarding_restricted": false,
+    "available_reactions": {
+      "mode": "some",
+      "choices": [
+        {
+          "emoji": "👍"
+        },
+        {
+          "custom_id": "9007199254740993"
+        }
+      ]
+    },
+    "verified": false,
+    "restricted": false,
+    "scam": false,
+    "fake": false,
+    "join_approval": false,
+    "admin_count": 2,
+    "online_count": null,
+    "source_id": "-1000000000007",
+    "display_name": "News",
+    "linked_source_id": "-1000000000009",
+    "signatures": true,
+    "signature_profiles": false,
+    "kind": "channel"
+  }
+}

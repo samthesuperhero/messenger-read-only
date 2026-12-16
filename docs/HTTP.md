@@ -5,3 +5,7 @@ Copy the entire [consumer handover folder](../contract/README.md) into the consu
 ## Reconcile a post
 
 See the [reconciliation rules and worked example](../contract/HTTP.md#reconcile-a-post). This repository also has a [tested comparison reference](../examples/reconcile.py).
+
+## Source lookup in 0.1.8
+
+See the [authenticated account and source lookup](../contract/HTTP.md#look-up-source-details) and [five response examples](../contract/source-examples.json). The callback envelope stays at 0.1.

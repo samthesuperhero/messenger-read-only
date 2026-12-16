@@ -398,3 +398,105 @@ async def test_canceled_export_is_not_replayed(settings,tmp_path,stage):
     finally:
         read.future.cancel()
         await client.disconnect()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,signed",[("private","7"),("bot","7"),("group","-7"),("supergroup","-1000000000007"),("channel","-1000000000007")])
+async def test_source_profile(settings,ledger,tmp_path,kind,signed):
+    """Exercise real request resolution, filtering, active grants and mid-read revocation.
+
+    :param settings: Synthetic client settings.
+    :param ledger: Migrated disposable state.
+    :param tmp_path: Session parent.
+    :param kind: Directory classification under test.
+    :param signed: Marked string ID sharing raw peer number seven.
+    """
+    import hashlib
+    import json
+    from aiohttp.test_utils import TestClient, TestServer
+    from messenger_read_only.http import application
+
+    client = ReadClient(settings,tmp_path/"profile.session",42,monitor=True)
+    clients = {}
+    now = datetime.now(timezone.utc)
+    if signed=="7":
+        peer = types.User(7,first_name="Example",bot=kind=="bot",phone="secret-number",access_hash=123)
+        info = types.BotInfo(description="Help",commands=[types.BotCommand("start","Begin")])
+        full = types.UserFull(7,None,None,0,bot_info=info,about="Bio")
+        result = types.users.UserFull(full,[],[types.User(8,first_name="Unrelated"),peer])
+        method = rpc.users.GetFullUserRequest
+    elif signed=="-7":
+        peer = types.Chat(7,"Example",types.ChatPhotoEmpty(),5,now,1)
+        full = types.ChatFull(7,"Group",None,None,available_reactions=types.ChatReactionsNone())
+        result = types.messages.ChatFull(full,[peer],[])
+        method = rpc.messages.GetFullChatRequest
+    else:
+        peer = types.Channel(7,"Example",types.ChatPhotoEmpty(),now,access_hash=123,megagroup=kind=="supergroup",broadcast=kind=="channel",username="example")
+        full = types.ChannelFull(7,"News",0,0,0,None,None,[],1,linked_chat_id=9,slowmode_seconds=10,
+                                 available_reactions=types.ChatReactionsSome([types.ReactionEmoji("X"),types.ReactionCustomEmoji(9007199254740993)]))
+        result = types.messages.ChatFull(full,[peer],[])
+        method = rpc.channels.GetFullChannelRequest
+    client.session.process_entities(result)
+    with ledger:
+        ledger.execute("INSERT INTO accounts(id,identity) VALUES ('a',42)")
+        ledger.execute("INSERT INTO directory_state(account,checked) VALUES ('a',0)")
+        ledger.execute("INSERT INTO directory VALUES ('a',?,'old',?,'[]')",(signed,kind))
+        ledger.execute("INSERT INTO sources VALUES ('a',?,'local')",(signed,))
+        for consumer in ("one","two"):
+            ledger.execute("INSERT INTO consumers VALUES (?,?,'live','history','file')",(consumer,hashlib.sha256(consumer.encode()).hexdigest()))
+        ledger.execute("INSERT INTO routes VALUES ('one','a',?)",(signed,))
+    calls = []
+
+    async def respond(request,ordered=False):
+        """Return the selected profile and revoke access during the fourth read.
+
+        :param request: Guarded and resolved profile call.
+        :param ordered: Unused batch flag.
+        """
+        calls.append(type(request))
+        if len(calls)==2:
+            raise OSError("private failure")
+        if len(calls)==3:
+            full.id = 8
+        if len(calls)==4:
+            full.id = 7
+            with ledger:
+                ledger.execute("DELETE FROM routes")
+        return result
+
+    client._transport_send = respond
+    path = "/v1/accounts/a/sources/"+signed
+    headers = {"Authorization":"Bearer one"}
+    try:
+        async with TestClient(TestServer(application(ledger,None,clients=clients))) as api:
+            assert (await api.get(path)).status==401
+            assert (await api.get(path,headers=headers)).status==503
+            clients["a"] = client
+            assert (await api.get(path,headers={"Authorization":"Bearer two"})).status==404
+            assert (await api.get(path.replace("/a/","/b/"),headers=headers)).status==404
+            for bad in ("0","+7","07","9223372036854775808"):
+                assert (await api.get("/v1/accounts/a/sources/"+bad,headers=headers)).status==400
+            assert not calls
+            response = await api.get(path,headers=headers)
+            data = await response.json()
+            assert response.status==200 and response.headers["Cache-Control"]=="no-store",data
+            assert calls==[method]
+            assert data["source_id"]==signed and data["kind"]==kind and data["display_name"]=="Example"
+            assert data["directory_checked_at"]=="01.01.1970 03:00:00"
+            assert all(private not in json.dumps(data) for private in ("secret-number","Unrelated","access_hash"))
+            examples = json.loads((Path(__file__).parents[1]/"contract/source-examples.json").read_text(encoding="utf-8"))
+            assert set(data)==set(examples[kind])
+            if kind=="bot":
+                assert data["commands"]==[{"command":"start","description":"Begin"}]
+            if kind=="group":
+                assert data["member_count"]==5 and data["available_reactions"]=={"mode":"none"}
+            if kind in ("channel","supergroup"):
+                assert data["linked_source_id"]=="-1000000000009"
+                assert data["available_reactions"]["choices"][1]=={"custom_id":"9007199254740993"}
+            failure = await api.get(path,headers=headers)
+            assert failure.status==503 and "private failure" not in await failure.text()
+            assert (await api.get(path,headers=headers)).status==404
+            assert (await api.get(path,headers=headers)).status==404
+            assert (await api.get(path,headers=headers)).status==404
+            assert calls==[method]*4
+    finally:
+        client.session.close()
