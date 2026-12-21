@@ -1,5 +1,5 @@
 {
-  "version": "0.1.8",
+  "version": "0.1.9",
   "envelope_version": "0.1",
   "observation_scope": ["account_id", "source_id"],
   "post_identity": ["account_id", "source_id", "post_id"],

@@ -92,7 +92,7 @@ def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: 
             identifier = key(account, source, post, native)
             info = message.file
             db.execute("INSERT OR IGNORE INTO media (id,account,source,post,native,name,mime,size) VALUES (?,?,?,?,?,?,?,?)", (identifier, account, source, post, native, info.name, info.mime_type, info.size))
-            files.append(dict(id=identifier, download_path=f"/v1/attachments/{identifier}", filename=info.name, media_type=info.mime_type, size_bytes=info.size))
+            files.append(dict(id=native, download_path=f"/v1/attachments/{native}", filename=info.name, media_type=info.mime_type, size_bytes=info.size))
     db.execute("INSERT OR IGNORE INTO posts VALUES (?,?,?)", (account,source,post))
     now = time.time()
     if job is None:

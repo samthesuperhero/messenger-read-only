@@ -45,8 +45,8 @@
         },
         "attachments": [
           {
-            "id": "sample-file",
-            "download_path": "/v1/attachments/sample-file",
+            "id": "Document:9007199254741993",
+            "download_path": "/v1/attachments/Document:9007199254741993",
             "filename": "recording.ogg",
             "media_type": "audio/ogg",
             "size_bytes": null

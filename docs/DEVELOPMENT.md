@@ -65,3 +65,7 @@ Deferred review findings and their acceptance conditions are tracked in the [dev
 ## Source details
 
 For D025, keep profiles.py, the HTTP route, service client registry, upstream read policy and [contract](../contract/HTTP.md#look-up-source-details) synchronized. Run `python -B -m pytest -q tests/test_read_only.py -k source_profile` to exercise all five kinds with the guarded client. Validate each value of contract/source-examples.json against contract/source.schema.json using Draft 2020-12. Live acceptance requires an authorized account, granted and ungranted consumers and comparison against visible profile settings. Verify access loss, rate limiting and absence of sensitive fields.
+
+## Attachment identity in 0.1.9
+
+Keep the typed identity in events.py aligned with cold fetch validation in monitor.py. Preserve the scoped ledger key for cache paths. Run tests/test_service.py and tests/test_migrations.py for shared downloads, legacy paths and index recovery.

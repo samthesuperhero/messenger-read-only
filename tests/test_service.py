@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import tempfile
 import time
 import unittest
@@ -61,6 +62,52 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.db.execute("INSERT INTO consumers VALUES (?,?,?,?,?)",(consumer,hashlib.sha256(consumer.encode()).hexdigest(),"http://127.0.0.1/live","http://127.0.0.1/history",str(self.token_file)))
             self.db.execute("INSERT INTO routes VALUES ('alice','a','-10')")
             self.db.execute("INSERT INTO media(id,account,source,post,native,mime) VALUES ('f','a','-10',1,'photo:1','image/jpeg')")
+
+    async def test_shared_download_id(self):
+        """Deduplicate live and snapshot objects across accounts without mixing types or bypassing grants."""
+        number = 9007199254741993
+        msg = types.Message(id=5,peer_id=types.PeerChat(10),message="file",date=datetime.now(timezone.utc))
+        with self.db:
+            self.db.execute("INSERT INTO accounts(id,identity) VALUES ('b',2)")
+            self.db.execute("INSERT INTO directory VALUES ('b','-10','sample','group','[]')")
+            self.db.execute("INSERT INTO sources VALUES ('b','-10','sample')")
+            self.db.execute("INSERT INTO routes VALUES ('alice','b','-10')")
+            for account,post in (("a",5),("b",6)):
+                msg.id = post
+                msg.media = types.MessageMediaPhoto(photo=types.Photo(number,post,b"ref",msg.date,[types.PhotoSize("x",4,4,7)],1))
+                enqueue(self.db,account,"-10",post,"post.created",msg)
+            msg.media = types.MessageMediaDocument(document=types.Document(number,42,b"ref",msg.date,"audio/ogg",7,1,[]))
+            enqueue(self.db,"b","-10",6,"post.edited",msg)
+        job = request_job(self.db,"alice","b","-10",2,"snapshot")
+        with self.db:
+            enqueue(self.db,"b","-10",6,"post.snapshot",msg,job,"alice")
+        descriptors = [json.loads(r[0])["attachments"][0] for r in self.db.execute("SELECT body FROM deliveries ORDER BY rowid")]
+        self.assertEqual([d["id"] for d in descriptors],[f"Photo:{number}"]*2+[f"Document:{number}"]*2)
+        for item in descriptors:
+            self.assertEqual(item["download_path"],"/v1/attachments/"+item["id"])
+        attempts = []
+
+        async def fetch(row,writer):
+            """Record authorized account attempts and simulate a replaced photo on the newest post.
+
+            :param row: Scoped media record selected by the HTTP handler.
+            :param writer: Temporary cache stream for the selected object.
+            """
+            attempts.append(row["account"])
+            if row["account"]=="b" and row["native"].startswith("Photo:"):
+                raise FileNotFoundError
+            writer.write(row["native"].encode())
+
+        self.cache.fetch = fetch
+        alice = {"Authorization":"Bearer alice"}
+        url = descriptors[0]["download_path"]
+        self.assertEqual(await (await self.client.get(url,headers=alice)).text(),f"Photo:{number}")
+        self.assertEqual(attempts,["b","a"])
+        self.assertEqual((await self.client.get(url,headers={"Authorization":"Bearer bob"})).status,404)
+        self.assertEqual(await (await self.client.get(descriptors[-1]["download_path"],headers=alice)).text(),f"Document:{number}")
+        with self.db:
+            self.db.execute("DELETE FROM routes WHERE account='a'")
+        self.assertEqual((await self.client.get(url,headers=alice)).status,410)
 
     async def test_transfer_denied(self) -> None:
         """Return a stable neutral error and discard partial bytes on a policy denial."""
@@ -247,7 +294,7 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(list(self.cache.root.iterdir()))
         self.assertEqual(list(self.db.execute("SELECT event,body FROM deliveries WHERE done=0 ORDER BY event")),pending)
         for delivery in pending:
-            self.assertIn(row["id"],delivery["body"])
+            self.assertEqual(json.loads(delivery["body"])["attachments"][0]["id"],row["native"])
         async with self.cache.open(row) as reader:
             self.assertEqual(reader.read(),b"example")
         self.assertEqual(self.fetch_count,2)

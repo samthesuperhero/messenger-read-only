@@ -1,6 +1,6 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract for release 0.1.8, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `f1` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
+**Consumer contract for release 0.1.9, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `Document:9007199254741993` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
 
 Live collection and backfill share subscription scope for eligible one-to-one chats, groups and channels. Existing queued callbacks can still arrive after collection stops. Both delivery endpoints may receive older envelopes while pending work drains. Implement [reconciliation](#reconcile-a-post) before using callbacks to update a current-state view.
 
@@ -142,10 +142,14 @@ Payloads can contain nested objects, optional null fields, base64 binary metadat
 
 ## Download an attachment
 
-A descriptor provides an opaque ID and a path relative to the aggregator's own API origin. Metadata can be unknown. Example descriptor:
+Use the full string in `attachments[].id` to deduplicate downloads across accounts, sources, posts, live events and backfills. From 0.1.9, the same native media object has the same ID everywhere. Keep the type prefix and every digit. For example, `Photo:42` and `Document:42` are distinct. Separate uploads of identical bytes can have different IDs.
+
+Keep every post's association with the object. Coordinate concurrent downloads by ID and reuse a completed local file while it remains available. Retry failed or incomplete transfers. Never use the ID as a local filename or as authorization. Use the supplied `download_path` relative to the aggregator's API origin. Any currently granted copy can supply the object. Queued deliveries from earlier releases retain scoped IDs and working paths. Those IDs cannot deduplicate across accounts.
+
+Example descriptor with unknown size
 
 ```json
-{"id":"f1","download_path":"/v1/attachments/f1","filename":"recording.ogg","media_type":"audio/ogg","size_bytes":null}
+{"id":"Document:9007199254741993","download_path":"/v1/attachments/Document:9007199254741993","filename":"recording.ogg","media_type":"audio/ogg","size_bytes":null}
 ```
 
 Use an authenticated `GET` on the supplied path. Accept paths rooted at `/v1/attachments/` on the configured API origin and prevent credentials from following redirects to other origins. A successful response is HTTP 200 with raw bytes and the media type, or `application/octet-stream` when unknown. Treat filenames as display metadata. Never append them directly to a storage path. The service checks subscription access on every GET, including cache hits. A reference identifies the same attachment version across retries. A replacement file gets a new reference.

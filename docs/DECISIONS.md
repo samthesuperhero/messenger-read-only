@@ -131,3 +131,7 @@ The operator requested a copyable provider-neutral contract for a consumer's cod
 ## D025 — On-demand source details, 16.12.2026
 
 Accepted. The operator selected the full field bundle C and mandatory account and signed source IDs. A directory-only response lacks biographies and group settings. Use three additional read-only profile methods through verified clients, check active subscriptions on both sides of the read and project selected fields only. Do not persist full results or expose unrelated peers. Keep the existing database and envelope 0.1. Ship the additive endpoint and handover together in 0.1.8 under D024. See the development log for verification.
+
+## D026 — Cross-account attachment downloads, 21.12.2026
+
+Accepted for 0.1.9 per operator request. Supersede the public scoped reference in D013 for new descriptors. Use the stored typed native identity as one string in id and the download path. A bare number risks collisions between photos and documents and loss of integer precision. Keep scoped keys privately for cache isolation and legacy requests. Index native identities in migration 0010, retain all existing rows and queued bodies, and resolve downloads only through current grants. Test migration failure and retry, type separation, repeated objects, unavailable copies and grant changes. Restore the matching database backup on downgrade. No dependency changes.

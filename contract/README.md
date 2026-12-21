@@ -1,4 +1,4 @@
-# Message consumer handover 0.1.8
+# Message consumer handover 0.1.9
 
 This revision adds authenticated source details. Callback envelope 0.1 is unchanged.
 
@@ -9,7 +9,7 @@ Copy this entire `contract/` folder into the consumer project. It contains the H
 ```text
 Read the copied contract/ directory, starting with contract/README.md and contract/HTTP.md. Implement the messaging integration in this repository using its existing architecture.
 
-Add authenticated live and backfill POST handlers that share durable deduplication and current-state reconciliation. Use both account and signed source IDs to fetch source details on demand. Add a client for submitting and tracking backfills, and for downloading attachments when the application needs their bytes. Support text, captions, attachment metadata, service actions and unfamiliar payloads.
+Add authenticated live and backfill POST handlers that share durable deduplication and current-state reconciliation. Use both account and signed source IDs to fetch source details on demand. Add a client for submitting and tracking backfills, and for downloading attachments when the application needs their bytes. Reuse successfully stored attachment bytes by exact attachment ID across accounts. Keep each post association. Support text, captions, attachment metadata, service actions and unfamiliar payloads.
 
 Use the included schemas and fixtures to build offline integration tests that cover the acceptance checklist. Use synthetic values in tests and keep real credentials in the project's secret configuration. Report which values the operator must supply for a live connection.
 ```

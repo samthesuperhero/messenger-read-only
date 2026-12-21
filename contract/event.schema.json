@@ -90,6 +90,7 @@
         ],
         "properties": {
           "id": {
+            "description": "Exact cross-account media object key including the type prefix. Older callbacks retain scoped attachment keys.",
             "type": "string"
           },
           "download_path": {

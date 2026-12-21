@@ -26,8 +26,8 @@
   },
   "attachments": [
     {
-      "id": "f1",
-      "download_path": "/v1/attachments/f1",
+      "id": "Photo:10101",
+      "download_path": "/v1/attachments/Photo:10101",
       "filename": null,
       "media_type": "image/jpeg",
       "size_bytes": 16405

@@ -5,6 +5,7 @@ import hashlib
 import re
 import sqlite3
 import time
+from contextlib import AsyncExitStack
 from importlib.metadata import version
 from pathlib import Path
 
@@ -147,12 +148,38 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
 
         :param request: Incoming aiohttp request carrying the route and, for protected endpoints, validated consumer identity.
         """
-        row = db.execute("SELECT m.* FROM media m JOIN routes r USING(account,source) WHERE m.id=? AND r.consumer=?", (request.match_info["file"],request[CONSUMER])).fetchone()
-        if not row:
-            return problem(404,"not_found")
+        identifier = request.match_info["file"]
+        consumer = request[CONSUMER]
+        # Old URLs address a single private key. Native IDs can have several granted copies.
+        copies = db.execute("""SELECT m.id FROM media m JOIN routes r USING(account,source)
+                               WHERE (m.native=? OR m.id=?) AND r.consumer=?
+                               ORDER BY m.access DESC, m.rowid DESC""",(identifier,identifier,consumer)).fetchall()
         response = None
         try:
-            async with cache.open(row) as reader:
+            async with AsyncExitStack() as leases:
+                missing = unavailable = False
+                for copy in copies:
+                    # A previous network wait may have outlived a grant.
+                    row = db.execute("SELECT m.* FROM media m JOIN routes r USING(account,source) WHERE m.id=? AND r.consumer=?", (copy["id"],consumer)).fetchone()
+                    if row is None:
+                        continue
+                    try:
+                        reader = await leases.enter_async_context(cache.open(row))
+                    except FileNotFoundError:
+                        missing = True
+                        continue
+                    except ConnectionError:
+                        unavailable = True
+                        continue
+                    break
+                else:
+                    if unavailable:
+                        return problem(503,"attachment_temporarily_unavailable")
+                    if missing:
+                        return problem(410,"attachment_unavailable")
+                    return problem(404,"not_found")
+                if not db.execute("SELECT 1 FROM routes WHERE consumer=? AND account=? AND source=?",(consumer,row["account"],row["source"])).fetchone():
+                    return problem(404,"not_found")
                 media_type = row["mime"] or ""
                 if not re.fullmatch(r"[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+",media_type):
                     media_type = "application/octet-stream"

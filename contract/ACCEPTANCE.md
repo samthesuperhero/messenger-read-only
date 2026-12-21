@@ -24,5 +24,5 @@ Use a local stand-in for the aggregator and synthetic credentials. Exercise the 
 
 ## Attachments and handoff
 
-1. If the consumer downloads attachments, verify binary bytes, metadata with null values, and a filename with path separators. Simulate a truncated response, a retryable failure and a permanently unavailable attachment. Verify malformed paths and redirects to a different origin never receive the API credential.
+1. Deliver the same attachment ID concurrently on two accounts and verify one completed download and two post associations. Verify a failed transfer remains retryable. Download Photo:42 and Document:42 independently. Accept previous scoped IDs. If the consumer downloads attachments, verify binary bytes, metadata with null values, and a filename with path separators. Simulate a truncated response, a retryable failure and a permanently unavailable attachment. Verify malformed paths and redirects to a different origin never receive the API credential.
 2. Confirm the two credentials are used in their own directions and never appear in logs or example configuration. Provide setup instructions for the API origin, network access, callback URLs and subscription scope. Identify which offline tests passed and any live checks requiring operator configuration.

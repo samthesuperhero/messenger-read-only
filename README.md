@@ -155,6 +155,8 @@ Attachments download on first access and expire after 60 idle days by default. T
 
 The upstream client denies unapproved requests, including read receipts, reactions, membership changes and content writes. Only the interactive CLI can log in a user. An authorized attachment download may extend the existing session to the file’s data center.
 
+Release 0.1.9 gives each [attachment](contract/HTTP.md#download-an-attachment) a cross-account ID. Consumers can reuse a completed download by matching the full ID, including the photo or document prefix. Existing queued events retain their original IDs.
+
 Release 0.1.8 adds [source details](contract/HTTP.md#look-up-source-details) for subscribed consumers. For example, an API-authenticated `GET /v1/accounts/primary/sources/-1000000000007` returns the visible profile for that account and signed source ID. Replace both example IDs with the granted values. The account must be online.
 
 The service uses the same live delivery and backfill flow for registered private chats, groups and channels. The service stages monitored updates in SQLite and requests missed changes after verified reconnects. Reauthorization carries forward saved positions for the same human account. Missing positions and channel access errors are reported through `last_possible_gap` in `status`. Review `ingestion_failed` and `pending_updates` alongside the gap timestamp. Backfill can recover accessible snapshots. Historical edits and deletions may be irrecoverable. See [recovery and upgrade guidance](docs/OPERATIONS.md).

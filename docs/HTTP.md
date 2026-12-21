@@ -9,3 +9,7 @@ See the [reconciliation rules and worked example](../contract/HTTP.md#reconcile-
 ## Source lookup in 0.1.8
 
 See the [authenticated account and source lookup](../contract/HTTP.md#look-up-source-details) and [five response examples](../contract/source-examples.json). The callback envelope stays at 0.1.
+
+## Attachment identity in 0.1.9
+
+See the [download contract](../contract/HTTP.md#download-an-attachment). New descriptors use one typed object ID across accounts. Old scoped URLs still require their original route.

@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.8 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.9 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -139,6 +139,10 @@ Treat every session generation as a credential. A crash or cleanup error can lea
 ## Upgrade to 0.1.6
 
 Follow the protected backup and update steps above. This release uses the existing migration ledger through 0008. After reauthorization, check `status` for the account's gap marker and review the journal if a channel is suspended. A fresh verified directory scan can resume channel collection and retry differences from a saved position. Upstream access and available history still determine which events can be recovered.
+
+## Upgrade to 0.1.9
+
+Take the [protected backup](#upgrade-to-015) before update. Migration 0010 builds a nonunique index on stored media identities. Allow disk space and startup time for all retained attachment rows. Existing cache files and queued callbacks remain valid. Verify the version, matching IDs for the same object on two accounts, access through each granted route and a 404 for a consumer without either grant. Restore the matching pre-update database with the previous release for rollback. Older binaries reject migration 0010 and cannot serve new paths.
 
 ## Upgrade to 0.1.8
 

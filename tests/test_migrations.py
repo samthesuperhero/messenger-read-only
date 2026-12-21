@@ -13,6 +13,29 @@ from messenger_read_only.db import connect, migrate
 class MigrationTests(unittest.TestCase):
     """Use fixture databases only and verify durability through new connections."""
 
+    def test_media_index_retry(self):
+        """Rollback a failed index build and preserve duplicate native IDs and old references on retry."""
+        with tempfile.TemporaryDirectory() as tmp, closing(connect(Path(tmp)/"state.db")) as db:
+            root = Path(tmp)
+            package = Path(__file__).parents[1]/"src/messenger_read_only"
+            for sql in package.glob("000[1-9].sql"):
+                (root/sql.name).write_bytes(sql.read_bytes())
+            migrate(db,root)
+            with db:
+                db.execute("INSERT INTO accounts(id,identity) VALUES ('a',42)")
+                db.execute("INSERT INTO sources VALUES ('a','-4','existing')")
+                db.execute("INSERT INTO media(id,account,source,post,native) VALUES ('x','a','-4',1,'Photo:7'),('y','a','-4',2,'Photo:7')")
+            incoming = root/"0010.sql"
+            sql = (package/incoming.name).read_bytes()
+            incoming.write_bytes(sql+b"\nBROKEN SQL;")
+            with self.assertRaises(sqlite3.Error):
+                migrate(db,root)
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='media_native'").fetchone())
+            incoming.write_bytes(sql)
+            migrate(db,root)
+            migrate(db,root)
+            self.assertEqual([r[0] for r in db.execute("SELECT id FROM media INDEXED BY media_native WHERE native='Photo:7' ORDER BY id")],["x","y"])
+
     def test_private_directory_upgrade(self):
         """Roll back an interrupted v8 upgrade, then preserve registrations, routes and discovery on retry."""
         with tempfile.TemporaryDirectory() as tmp:
