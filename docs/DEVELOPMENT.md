@@ -85,3 +85,15 @@ Run tests/test_folders.py with independent CLI and daemon connections. Check tit
 ## Review regressions F05–F08 in 0.1.12
 
 Review cli.py, folder_cli.py, directory.py and monitor.py with tests/test_folders.py and tests/test_history.py. Exercise missing and stale title guards, changes at commit time, declined renames, incomplete membership, retry limits and ambiguous names. Verify healthy sibling workers survive key loss at startup and during a folder read, the retry preserves the session, history retains progress and policy denials have a distinct operator state. Run the full suite from source and the installed wheel. Verify the operator workflow on two approved live accounts and test Fedora update and rollback before production.
+
+## Folder grants in 0.1.13
+
+Review cli.py, folder_cli.py and directory.py with tests/test_folders.py. Exercise both workflows with selected, all and unattended choices. Verify account and consumer isolation, disabled sources, idempotence, preserved labels, single-source compatibility, no new jobs, failure midway through route insertion and changes during confirmation. Check the identity retained across a failed folder list, joined emoji display and sanitized title collisions. Run the full suite from source and the installed package. Validate real grants and recipient visibility only with approved test accounts.
+
+### F09–F12 regression checks
+
+Run tests/test_folders.py for successive unattended attempts, rejected duplicate arguments, canonical Unicode equivalents, invisible formatting, preserved emoji and exact raw title guards. Run tests/test_service.py with a local HTTP server for missing-key failures on authorized and ungranted reads and alternate attachment copies. Verify both full suites against source and the hash-checked installed product.
+
+### Mongolian variation selector coverage
+
+Run tests/test_folders.py with -k mongolian to exercise U+180B, U+180C, U+180D and U+180F separately. Both ambiguous spellings must fail before prompting or granting access. For the numeric ID, verify that only the exact original title passes the guard.

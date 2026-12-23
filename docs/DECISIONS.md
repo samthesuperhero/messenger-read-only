@@ -151,3 +151,15 @@ Keep 0.1.11 and migration 0012. Bind names to IDs across refreshes to prevent ac
 ## D030 - Folder identity and account isolation in 0.1.12, 23.12.2026
 
 The operator requested F05–F08. An unattended numeric selector needs an independently supplied exact title because a deleted ID can return with a different meaning. Keep case-insensitive unique title selectors and allow explicit confirmation of interactive renames. Reuse of both ID and title is indistinguishable from a membership change. Retry missing or incomplete cache entries once while keeping any known ID binding. Keep temporary transport key loss local to the account, preserve its session and defer history retries. Distinguish local read-policy denial from revoked credentials to prevent unnecessary sign-ins. Retain the selected stack, migration 0012 and consumer wire format.
+
+## D031 - One-time folder subscriptions in 0.1.13, 23.12.2026
+
+The operator requested all or selected grants and combined registration with subscription. Limit subscribe to enabled registrations. Allow source-add with --consumer to create missing registrations and grant existing enabled ones in one transaction. Use the existing recipient, account and signed source key and preserve unrelated routes, pauses and labels. Reuse folder safeguards, retain unavailable identities through failed scans and reject conflicting rendered names to reduce the risk of unintended disclosure. No ongoing synchronization, history change, schema change or dependency change.
+
+## D032 - Folder identity and HTTP review fixes F09–F12, 23.12.2026
+
+The operator requested all four review fixes in 0.1.13. Bind unattended grants to an independently specified ID and title so retries cannot silently follow a moved name. Keep interactive title selection and registration-only compatibility. Reject repeated selectors before any command executes. Normalize names for canonical matching and use additional lossy comparisons only to reject ambiguity. Preserve raw exact-title checks and joined emoji. Handle temporary transport key loss through existing HTTP error codes and authorized attachment alternatives. No changes to dependencies, schema, history processing or the consumer wire contract.
+
+## D033 - Mongolian variation selectors in 0.1.13, 23.12.2026
+
+Include U+180B, U+180C, U+180D and U+180F in the F11 ambiguity check. These nonspacing marks fall outside the two variation selector ranges previously handled. Omit them only when testing for collisions. Preserve original spelling for display, storage and exact numeric folder guards.

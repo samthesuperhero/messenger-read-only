@@ -179,7 +179,7 @@ def test_race_and_rollback(account):
         assert not db.execute("SELECT * FROM sources").fetchall()
         with db:
             db.execute("DROP TRIGGER fail")
-        assert directory.register_folder(db,"a",3,selected)==(2,0,0)
+        assert directory.register_folder(db,"a",3,selected)==(2,0,0,0)
         assert not db.execute("SELECT * FROM sources WHERE source='8'").fetchall()
         assert invoke("source-add","a","--folder","3","--yes")==1
         assert invoke("source-add","a","--folder","3","--consumer","reader")==1
@@ -480,3 +480,288 @@ def test_decline_numeric_rename(account):
         assert invoke("source-add","a","--folder","3","--all")==1
         assert prompt.call_count==2
     assert not db.execute("SELECT * FROM sources").fetchall()
+
+
+@pytest.fixture
+def recipients(account):
+    """Seed two consumers, an existing grant, a pause and a second account with overlapping IDs.
+
+    :param account: Independent operator and daemon fixture.
+    :yields: Ledger, editable Telegram client, CLI caller and observed refresh requests.
+    """
+    db,client,invoke = account
+    client.rules[1].title = types.TextWithEntities("News",[])
+    asyncio.run(directory.refresh(db,"a",client))
+    asyncio.run(directory.refresh(db,"b",client))
+    with db:
+        db.execute("INSERT INTO consumers VALUES ('reader','one','live','history','secret'),('other','two','live','history','secret')")
+        db.execute("INSERT INTO sources VALUES ('a','7','custom'),('a','9','paused'),('a','-7','group'),('a','-1000000000008','forum'),('b','7','separate')")
+        db.execute("INSERT INTO disabled_sources VALUES ('a','9')")
+        db.execute("INSERT INTO routes VALUES ('reader','a','-7'),('other','a','7'),('reader','b','7')")
+
+    def publish(connection,label):
+        """Refresh from another connection to catch locks held across network waits.
+
+        :param connection: Idle CLI connection.
+        :param label: Requested account only.
+        """
+        assert not connection.in_transaction
+        asyncio.run(directory.refresh(db,label,client))
+
+    with patch.object(directory,"request_refresh",side_effect=publish) as calls:
+        yield db,client,invoke,calls
+
+
+def reader_sources(db):
+    """Collect the reader's durable grants on the first account.
+
+    :param db: Test ledger.
+    :returns: Set of signed source ID strings.
+    """
+    return {row[0] for row in db.execute("SELECT source FROM routes WHERE account='a' AND consumer='reader'")}
+
+
+@pytest.mark.parametrize("combined",[False,True])
+@pytest.mark.parametrize("mode",["selected","all","unattended"])
+def test_folder_grants(recipients,combined,mode,capsys):
+    """Verify scope, precise selection, duplicates, existing grants and labels in both workflows.
+
+    :param recipients: Mixed registration and consumer fixture.
+    :param combined: Register missing sources as part of the grant.
+    :param mode: Interactive range, confirmed all or explicit unattended selection.
+    :param capsys: Capture table and confirmation output.
+    """
+    db,_,invoke,calls = recipients
+    command = ["source-add","a","--consumer","reader"] if combined else ["subscribe","reader","a"]
+    if mode=="unattended":
+        command += ["--folder","2","--expect-title","News","--all","--yes"]
+    else:
+        command += ["--folder","news"]
+        if mode=="all":
+            command.append("--all")
+    answers = ["1-3,2,4","y"] if mode=="selected" else ["y"] if mode=="all" else []
+    with patch("sys.stdin.isatty",return_value=mode!="unattended"),patch("builtins.input",side_effect=answers) as prompts:
+        assert invoke(*command)==0
+        if mode!="unattended":
+            assert "reader" in prompts.call_args.args[0]
+    assert calls.call_count==1
+    output = capsys.readouterr().out
+    assert all(word in output for word in ("SUBSCRIBED","DISABLED","REGISTERED","NEW","reader"))
+    expected = {"7","-7"}
+    if combined:
+        expected.add("-1000000000007")
+    if mode!="selected":
+        expected.add("-1000000000008")
+    assert reader_sources(db)==expected
+    assert db.execute("SELECT label FROM sources WHERE account='a' AND source='7'").fetchone()[0]=="custom"
+    assert db.execute("SELECT count(*) FROM sources").fetchone()[0]==5+int(combined)
+    assert {tuple(row) for row in db.execute("SELECT * FROM routes WHERE account!='a' OR consumer!='reader'")}=={("reader","b","7"),("other","a","7")}
+    assert tuple(db.execute("SELECT * FROM disabled_sources").fetchone())==("a","9")
+    assert not db.execute("SELECT * FROM jobs").fetchall()
+    if mode=="unattended":
+        assert invoke(*command)==0
+        assert calls.call_count==2 and reader_sources(db)==expected
+
+
+@pytest.mark.parametrize("combined",[False,True])
+def test_grant_cancel_and_rollback(recipients,combined):
+    """Rollback the entire batch on grant failure, including newly inserted sources.
+
+    :param recipients: Existing grants must survive each attempt.
+    :param combined: Also exercise registration in the transaction.
+    """
+    db,_,invoke,calls = recipients
+    command = ["source-add","a","--consumer","reader"] if combined else ["subscribe","reader","a"]
+    command += ["--folder","2","--all"]
+    with patch("sys.stdin.isatty",return_value=True),patch("builtins.input",return_value="n"):
+        assert invoke(*command)==1
+    calls.assert_not_called()
+    with db:
+        db.execute("CREATE TRIGGER stop_grant BEFORE INSERT ON routes WHEN NEW.source='-1000000000008' BEGIN SELECT RAISE(ABORT,'stop'); END")
+    assert invoke(*command,"--yes","--expect-title","News")==1
+    assert calls.call_count==1
+    assert reader_sources(db)=={"-7"}
+    assert db.execute("SELECT count(*) FROM sources").fetchone()[0]==5
+
+
+@pytest.mark.parametrize("change",["pause","already_granted","departure","consumer_removed"])
+def test_grant_races(recipients,change):
+    """Recheck eligibility and the recipient under the writer lock after selection.
+
+    :param recipients: Separate CLI and daemon with mixed membership.
+    :param change: Concurrent pause, grant, departure or removal of an initially valid recipient.
+    """
+    db,client,invoke,calls = recipients
+    with db:
+        db.execute("INSERT INTO consumers VALUES ('third','three','live','history','secret')")
+    publish = calls.side_effect
+
+    def race(connection,label):
+        """Change state immediately before the confirmed batch reads the refreshed directory.
+
+        :param connection: Unlocked CLI connection.
+        :param label: Selected account.
+        """
+        with db:
+            if change=="pause":
+                db.execute("INSERT INTO disabled_sources VALUES ('a','7')")
+            elif change=="already_granted":
+                db.execute("INSERT INTO routes VALUES ('third','a','7')")
+            elif change=="departure":
+                client.entities[0].deleted = True
+            else:
+                db.execute("DELETE FROM consumers WHERE id='third'")
+        publish(connection,label)
+
+    calls.side_effect = race
+    with patch("sys.stdin.isatty",return_value=True),patch("builtins.input",return_value="y"):
+        code = invoke("source-add","a","--folder","News","--all","--consumer","third")
+    granted = {row[0] for row in db.execute("SELECT source FROM routes WHERE consumer='third'")}
+    if change in ("departure","consumer_removed"):
+        assert code==1 and not granted
+        assert db.execute("SELECT count(*) FROM sources").fetchone()[0]==5
+    else:
+        assert code==0 and len(granted)==(3 if change=="pause" else 4)
+        assert ("7" in granted)==(change=="already_granted")
+
+
+def test_subscription_guards(recipients):
+    """Reject unsafe selectors and retain legacy single-source subscription.
+
+    :param recipients: CLI fixture with one known registered consumer.
+    """
+    db,client,invoke,calls = recipients
+    for args in ((),("7","--folder","News"),("--folder","2","--all","--yes"),
+                 ("--folder","News","--yes"),("7","--all")):
+        assert invoke("subscribe","reader","a",*args)==1
+    assert invoke("subscribe","missing","a","--folder","2","--expect-title","News","--all","--yes")==1
+    calls.assert_not_called()
+    assert invoke("subscribe","reader","a","--folder","2","--expect-title","Wrong","--all","--yes")==1
+    assert reader_sources(db)=={"-7"}
+    assert invoke("subscribe","reader","a","7")==0
+    assert reader_sources(db)=={"-7","7"}
+    client.rules = []
+    asyncio.run(directory.refresh(db,"a",client))
+    assert reader_sources(db)=={"-7","7"}
+
+
+def test_recovered_identity_and_display(recipients,capsys):
+    """Reject reassigned names across failed folder discovery and ambiguous terminal titles.
+
+    :param recipients: Scoped operator fixture.
+    :param capsys: Captured safe terminal text.
+    """
+    db,client,invoke,calls = recipients
+    with patch.object(Account,"__call__",side_effect=ConnectionError):
+        asyncio.run(directory.refresh(db,"a",client))
+    assert invoke("folder-list","a")==1
+    assert not db.execute("SELECT 1 FROM directory_folder_members WHERE account='a'").fetchone()
+    client.rules[1].title,client.rules[2].title = client.rules[2].title,client.rules[1].title
+    with patch("sys.stdin.isatty",return_value=True),patch("builtins.input",return_value="y"):
+        assert invoke("subscribe","reader","a","--folder","News","--all")==1
+    assert calls.call_count==1
+    client.rules[1].title = types.TextWithEntities("X\u202e",[])
+    client.rules[2].title = types.TextWithEntities("X?",[])
+    client.rules[3].title = types.TextWithEntities("Team 👩‍💻",[])
+    asyncio.run(directory.refresh(db,"a",client))
+    assert invoke("folder-list","a")==0
+    output = capsys.readouterr().out
+    assert "Team 👩‍💻" in output and "\u202e" not in output
+    assert invoke("source-find","a","--folder","X?")==1
+    assert "Ambiguous" in capsys.readouterr().err
+    assert reader_sources(db)=={"-7"}
+
+
+@pytest.mark.parametrize("combined",[False,True])
+def test_unattended_grant_retries(recipients,combined):
+    """F09. Never follow a reassigned name across failed discovery or successive invocations.
+
+    :param recipients: Existing reader grant on the original account.
+    :param combined: Exercise source creation as well as subscription.
+    """
+    db,client,invoke,calls = recipients
+    command = ["source-add","a","--consumer","reader"] if combined else ["subscribe","reader","a"]
+    with patch.object(Account,"__call__",side_effect=ConnectionError):
+        asyncio.run(directory.refresh(db,"a",client))
+    client.rules[1].title,client.rules[2].title = client.rules[2].title,client.rules[1].title
+    client.rules[2].include_peers = [types.InputPeerUser(7,4),types.InputPeerUser(8,5)]
+    for _ in range(2):
+        assert invoke(*command,"--folder","News","--all","--yes")==1
+    calls.assert_not_called()
+    for _ in range(2):
+        assert invoke(*command,"--folder","2","--expect-title","News","--all","--yes")==1
+    assert calls.call_count==2
+    assert reader_sources(db)=={"-7"}
+    assert db.execute("SELECT count(*) FROM sources").fetchone()[0]==5
+    with pytest.raises(directory.DirectoryError,match="Unattended"):
+        directory.register_folder(db,"a",3,directory.folder_matches(db,"a","3")[2],
+                                  consumer="reader",refreshed=True,allow_new=combined)
+
+
+def test_unambiguous_emoji_and_normalized_name(recipients):
+    """F11. Accept unique canonical names and distinguish joined emoji from literal question marks.
+
+    :param recipients: Independent directory publisher and reader.
+    """
+    db,client,_,_ = recipients
+    names = ("Team 👩‍💻","Team 👩?💻","Cafe\u0301")
+    for rule,title in zip(client.rules[1:],names,strict=True):
+        rule.title = types.TextWithEntities(title,[])
+    asyncio.run(directory.refresh(db,"a",client))
+    for identifier,name in enumerate((*names[:2],"CAFÉ"),2):
+        assert directory.folder_matches(db,"a",name)[1]["folder_id"]==identifier
+    with pytest.raises(directory.DirectoryError):
+        directory.folder_matches(db,"a","Team 👩💻")
+
+
+@pytest.mark.parametrize("first,second",[
+    pytest.param("N\u180bews","News",id="mongolian-U180B"),
+    pytest.param("N\u180cews","News",id="mongolian-U180C"),
+    pytest.param("N\u180dews","News",id="mongolian-U180D"),
+    pytest.param("N\u180fews","News",id="mongolian-U180F"),
+    ("Cafe\u0301","Café"),("N\u200dews","News"),("N\u200bews","News"),
+    ("N\ufe0fews","News"),("N\u2060ews","News"),("N\u200cews","News")])
+def test_unicode_folder_collision(recipients,first,second,capsys):
+    """F11. Reject both spellings of ambiguous titles but permit exact pinned identities.
+
+    :param recipients: Two folders sharing one operator account.
+    :param first: Decomposed or invisibly modified spelling.
+    :param second: Visually equivalent spelling.
+    :param capsys: Captured diagnostics.
+    """
+    db,client,invoke,calls = recipients
+    client.rules[1].title = types.TextWithEntities(first,[])
+    client.rules[2].title = types.TextWithEntities(second,[])
+    asyncio.run(directory.refresh(db,"a",client))
+    with patch("sys.stdin.isatty",return_value=True),patch("builtins.input",return_value="y") as prompt:
+        for title in (first,second):
+            assert invoke("subscribe","reader","a","--folder",title,"--all")==1
+            assert "Ambiguous" in capsys.readouterr().err
+        prompt.assert_not_called()
+    calls.assert_not_called()
+    assert reader_sources(db)=={"-7"}
+    assert invoke("subscribe","reader","a","--folder","2","--expect-title",second,"--all","--yes")==1
+    assert invoke("subscribe","reader","a","--folder","2","--expect-title",first,"--all","--yes")==0
+
+
+@pytest.mark.parametrize("args",[
+    ["source-add","a","--folder","2","--consumer","reader","--consumer=other","--expect-title","News"],
+    ["source-add","a","--folder","3","--folder=2","--expect-title","News"],
+    ["subscribe","reader","a","--folder=3","--folder","2","--expect-title","News"],
+    ["subscribe","reader","a","--folder","2","--expect-title=Other","--expect-title","News"],
+    ["source-add","a","--folder","2","--expect-title","News","--expect-title","News"],
+    ["source-find","a","--folder","3","--folder","2"]])
+def test_duplicate_selectors(recipients,args,capsys):
+    """F12. Reject repeated selectors at parse time before CLI execution or refresh.
+
+    :param recipients: Instrumented operator fixture.
+    :param args: Conflicting or repeated options, including equals syntax.
+    :param capsys: Captured parser diagnostic.
+    """
+    _,_,invoke,calls = recipients
+    flags = [] if args[0]=="source-find" else ["--all","--yes"]
+    with patch.object(cli,"run") as run,pytest.raises(SystemExit) as exc:
+        invoke(*args,*flags)
+    assert exc.value.code==2 and "once" in capsys.readouterr().err
+    run.assert_not_called()
+    calls.assert_not_called()

@@ -124,7 +124,7 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
                 data = await details(client,signed,kind)
         except (errors.ChannelPrivateError,errors.ChatIdInvalidError,errors.ChannelInvalidError,errors.UserIdInvalidError):
             return problem(404,"not_found")
-        except (errors.RPCError,OSError,ValueError,TypeError):
+        except (errors.AuthKeyNotFound,errors.RPCError,OSError,ValueError,TypeError):
             return problem(503,"source_temporarily_unavailable")
         if scope()[0] != kind:
             return problem(404,"not_found")
@@ -178,7 +178,7 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
                     except FileNotFoundError:
                         missing = True
                         continue
-                    except ConnectionError:
+                    except (ConnectionError,errors.AuthKeyNotFound):
                         unavailable = True
                         continue
                     break

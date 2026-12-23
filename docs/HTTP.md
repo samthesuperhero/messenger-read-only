@@ -17,3 +17,7 @@ See the [download contract](../contract/HTTP.md#download-an-attachment). New des
 ## Source visibility in 0.1.10
 
 Use [GET /v1/sources](../contract/HTTP.md#list-visible-sources) for consumer UI and XLSX filtering. The callback envelope stays at 0.1.
+
+## Temporary session key loss in 0.1.13
+
+Source details return HTTP 503 with source_temporarily_unavailable when the upstream session key is temporarily unavailable. Before streaming an attachment, try any other currently authorized copies after key loss. If none can serve it, return HTTP 503 with attachment_temporarily_unavailable. Both use the existing JSON error envelope. Ungranted references remain opaque. See the [consumer HTTP contract](../contract/HTTP.md).

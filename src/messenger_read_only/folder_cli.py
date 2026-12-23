@@ -1,11 +1,11 @@
-"""Terminal presentation and confirmation for account-local one-time folder imports."""
+"""Terminal selection and confirmation for one-time folder registration and consumer access."""
 
 import re
 import sys
 
 from . import directory
 from .config import stamp
-from .directory import DirectoryError, display
+from .directory import DirectoryError, display, folder_title
 
 
 def selection(text,size):
@@ -31,21 +31,31 @@ def selection(text,size):
 
 
 def run(db,args):
-    """List, search or import a folder with no database lock held across prompts.
+    """List, search, register or subscribe a folder selection without holding locks across prompts.
 
     :param db: Migrated CLI ledger.
-    :param args: Parsed folder-list, source-find or source-add arguments.
+    :param args: Parsed folder-list, source-find, source-add or subscribe arguments.
     :raises DirectoryError: Invalid options, unavailable snapshot, cancelled or stale registration.
     """
     account = args.account
-    adding = args.action=="source-add"
+    adding = args.action in ("source-add","subscribe")
+    allow_new = args.action=="source-add"
+    consumer = args.consumer if adding else None
+    eligible = set()
+    if allow_new:
+        eligible.add("NEW")
+    if consumer is not None:
+        eligible.add("REGISTERED")
     listing = args.action=="folder-list"
     if adding:
-        if any(value is not None for value in (args.source,args.name,args.find,args.consumer)):
-            raise DirectoryError("Folder import cannot include source operands, --find or --consumer.")
+        if args.source is not None or (allow_new and (args.name is not None or args.find is not None)):
+            raise DirectoryError("Folder operations cannot include source operands or --find.")
         if args.yes and not args.all:
             raise DirectoryError("--yes requires --folder and --all.")
-        if args.yes and args.folder.strip().isdecimal():
+        numeric = args.folder.strip().isdecimal()
+        if args.yes and consumer is not None and not numeric:
+            raise DirectoryError("Unattended grants require a numeric --folder and --expect-title. Use folder-list to verify both.")
+        if args.yes and numeric:
             if not args.expect_title or not args.expect_title.strip():
                 raise DirectoryError("Numeric --folder with --all --yes requires --expect-title to guard against ID reuse.")
         elif args.expect_title is not None:
@@ -62,7 +72,7 @@ def run(db,args):
             checked,folders = directory.folder_rows(db,account)
         else:
             try:
-                checked,folder,items = directory.folder_matches(db,account,args.folder,None if adding else args.query)
+                checked,folder,items = directory.folder_matches(db,account,args.folder,None if adding else args.query,consumer=consumer)
                 expected_id = folder["folder_id"]
             except directory.FolderUnavailable as exc:
                 if not adding:
@@ -71,24 +81,26 @@ def run(db,args):
                 folder = None
     # Unattended "all" selects from a fresh scan. A cached no-op also needs
     # verification before it can suppress the interactive selection prompt.
-    if adding and (args.yes or folder is None or not folder["available"]):
+    if adding and (args.yes or folder is None or not any(item["status"] in eligible for item in items)):
         directory.request_refresh(db,account)
         with db:
             db.execute("BEGIN")
             directory.online(db,account)
             checked,folder,items = directory.folder_matches(db,account,args.folder,expected_id=expected_id,
-                                                           expected_title=args.expect_title)
+                                                           expected_title=args.expect_title,consumer=consumer)
     print(f"Account {account}   Directory {stamp(checked)} MSK")
     if listing:
         print("ID   TOTAL  REGISTERED  DISABLED  NEW   FOLDER")
         for row in folders:
             total = row["registered"]+row["disabled"]+row["available"]
             counts = f"{total:5}  {row['registered']:10}  {row['disabled']:8}  {row['available']:3}" if row["resolution_status"]=="ready" else "UNAVAILABLE".ljust(32)
-            print(f"{row['folder_id']:<4} {counts}   {display(row['title'])}")
+            print(f"{row['folder_id']:<4} {counts}   {folder_title(row['title'])}")
         if not folders:
             print("No custom folders.")
         return
-    print(f"Folder {folder['folder_id']} {display(folder['title'])}   Matches {len(items)}")
+    print(f"Folder {folder['folder_id']} {folder_title(folder['title'])}   Matches {len(items)}")
+    if consumer is not None:
+        print(f"Consumer {consumer}   " + ("Register and subscribe" if allow_new else "Subscribe registered sources only"))
     if not items:
         print("No matching eligible conversations.")
         return
@@ -98,25 +110,40 @@ def run(db,args):
         print(f"{i:2}  {item['status']:<10}  {item['kind']:<11}  {item['source_id']:<16}  {display(item['name'])} {handles}")
     if not adding:
         return
-    if not folder["available"]:
-        print("No new sources. Existing registrations and disabled sources unchanged.")
+    if not any(item["status"] in eligible for item in items):
+        if consumer:
+            print("No eligible sources to subscribe. Existing grants and disabled sources unchanged.")
+        else:
+            print("No new sources. Existing registrations and disabled sources unchanged.")
         return
     if not args.yes and not sys.stdin.isatty():
         raise DirectoryError("Use a terminal or explicitly specify --all --yes.")
     indexes = selection("all" if args.all else input("Sources (1,3,5-8 or all, Enter cancels): "),len(items))
     chosen = [item for i,item in enumerate(items,1) if i in indexes]
-    new = [item for item in chosen if item["status"]=="NEW"]
-    registered = sum(item["status"]=="REGISTERED" for item in chosen)
-    disabled = len(chosen)-len(new)-registered
-    print(f"New {len(new)}   Registered {registered}   Disabled {disabled}")
-    if not new:
+    pending = [item for item in chosen if item["status"] in eligible]
+    new = sum(item["status"]=="NEW" for item in pending)
+    disabled = sum(item["status"]=="DISABLED" for item in chosen)
+    unregistered = sum(item["status"]=="NEW" for item in chosen)-new
+    existing_count = len(chosen)-len(pending)-disabled-unregistered
+    if consumer:
+        print(f"To register {new}   To subscribe {len(pending)}   Already subscribed {existing_count}   Disabled {disabled}   Unregistered skipped {unregistered}")
+    else:
+        print(f"New {new}   Registered {existing_count}   Disabled {disabled}")
+    if not pending:
         return
     if not args.yes:
-        for item in new:
+        for item in pending:
             print(f"  {item['source_id']}  {display(item['name'])}")
-        if input(f"Register {len(new)} new sources on {account}? [y/N] ").strip().casefold() not in ("y","yes"):
+        action = f"Register {new} new sources" if new else ""
+        if consumer:
+            action = (action+" and grant" if action else "Grant")+f" {consumer} access to {len(pending)} sources"
+        if input(f"{action} on {account}? [y/N] ").strip().casefold() not in ("y","yes"):
             raise DirectoryError("Cancelled.")
     title = folder["title"] if args.folder.strip().isdecimal() else None
-    added,existing,paused = directory.register_folder(db,account,folder["folder_id"],new,
-                                                      selector_text=args.folder,refreshed=args.yes,expected_title=title)
-    print(f"Added {added}   Already registered {registered+existing}   Disabled {disabled+paused}")
+    added,existing,paused,granted = directory.register_folder(db,account,folder["folder_id"],pending,
+        selector_text=args.folder,refreshed=args.yes,expected_title=title,consumer=consumer,allow_new=allow_new)
+    if consumer:
+        subscribed = existing_count+len(pending)-granted-paused
+        print(f"Added {added}   New grants for {consumer} {granted}   Already subscribed {subscribed}   Disabled {disabled+paused}   Unregistered skipped {unregistered}")
+    else:
+        print(f"Added {added}   Already registered {existing_count+existing}   Disabled {disabled+paused}")

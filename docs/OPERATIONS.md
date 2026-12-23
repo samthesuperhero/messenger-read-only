@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.12 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.13 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -171,3 +171,13 @@ Take the [protected backup](#upgrade-to-015) and use the standard update procedu
 Review [unattended imports](../README.md#import-a-telegram-folder-once) before resuming automation. Numeric --folder with --all --yes requires --expect-title with the exact expected title. Review mismatches manually. A lookup by unique name remains available. Check that a deliberate mismatch leaves registrations unchanged. Missing or incomplete cached folders get one refresh attempt during import. Listing and search remain local.
 
 Check mro status for auth_key_unavailable after a transport key failure. The service keeps the session and retries after 30 seconds. Investigate persistent account connectivity and session problems before considering reauthorization. For policy_denied, check the locked client version and denied operation with the maintainer. The supervisor retries after five minutes. Keep the read-only policy intact.
+
+## Upgrade to 0.1.13
+
+Take the [protected backup](#upgrade-to-015) and run the standard updater. From 0.1.12 there are no new migrations, credentials, host artifacts or consumer HTTP changes. Restore the prior release and its matching backup on downgrade. Verify readiness, /version and [folder subscriptions](../README.md#subscribe-a-consumer-to-a-folder-once) using an approved account and recipient.
+
+Compare mro status before and after granting a small selection. Verify only the chosen enabled pairs appear for the recipient. Repeat the operation and check that no new grants appear. Verify an unknown consumer and a mismatched expected title fail without changes. Disabled pairs retain their original state. Treat previews and routes as private. Removing a chat from a folder does not revoke access.
+
+### Folder grant safeguards
+
+For both unattended subscription commands use the [fixed ID and exact title examples](../README.md#subscribe-a-consumer-to-a-folder-once). Supply each selector only once. Never rebuild the expected pair from the current list automatically after a failed check. Verify changes with the operator first. Interactive title selection remains available for unambiguous names. Use IDs when Unicode spelling, invisible formatting or terminal controls make names ambiguous. Registration alone can still select by title across runs.

@@ -114,12 +114,16 @@ async def refresh(db,account,client):
                              (ticket,time.time(),filters is not None,account,revoked))
         if not changed.rowcount:
             return False
-        db.execute("DELETE FROM directory_folders WHERE account=?",(account,))
         db.execute("DELETE FROM directory WHERE account=?",(account,))
         db.executemany("INSERT INTO directory VALUES (?,?,?,?,?)",rows.values())
         if filters is not None:
+            db.execute("DELETE FROM directory_folders WHERE account=?",(account,))
             db.executemany("INSERT INTO directory_folders VALUES (?,?,?,?,?,?)",filters[0])
             db.executemany("INSERT INTO directory_folder_members VALUES (?,?,?,?)",filters[1])
+        else:
+            # The directory deletion cascades to all members. Retain only the last
+            # identities to detect title reassignment when a later scan recovers.
+            db.execute("UPDATE directory_folders SET resolution_status='unavailable' WHERE account=?",(account,))
     return True
 
 
@@ -347,16 +351,17 @@ def set_enabled(db, account: str, selector: str, enabled: bool, by_label: bool =
         return source
 
 
-def folder_rows(db,account):
+def folder_rows(db,account,*,retain_identity=False):
     """Read account folders and disjoint counts inside the caller's snapshot.
 
     :param db: CLI connection with a read or write transaction.
     :param account: Selected account label.
+    :param retain_identity: Allow unavailable headers solely for binding a retry to a known ID.
     :returns: Directory timestamp and ordered folder summaries.
     :raises DirectoryError: No valid folder scan exists.
     """
     state = db.execute("SELECT checked,folders_ready FROM directory_state WHERE account=?",(account,)).fetchone()
-    if not state or not state["folders_ready"]:
+    if not state or (not state["folders_ready"] and not retain_identity):
         raise FolderUnavailable("Folders unavailable. Check account status and run source-refresh.")
     rows = db.execute("""SELECT f.*,count(m.source)-count(s.source) AS available,
                           count(s.source)-count(x.source) AS registered,count(x.source) AS disabled
@@ -366,7 +371,40 @@ def folder_rows(db,account):
     return state["checked"],rows
 
 
-def folder_matches(db,account,selector_text,query=None,*,expected_id=None,expected_title=None):
+def folder_title(value):
+    """Render a title on one terminal line, preserving emoji joined by U+200D.
+
+    :param value: Untrusted Telegram folder title.
+    :returns: Title with terminal and directional controls replaced, including inside emoji sequences.
+    """
+    return "\u200d".join(display(part) for part in value.split("\u200d"))
+
+
+def folder_name_key(value):
+    """Normalize a case-insensitive title selector without changing the stored title.
+
+    :param value: Telegram title or operator-supplied folder name.
+    :returns: Trimmed NFC text after Unicode case folding. Exact title guards bypass this conversion.
+    """
+    return unicodedata.normalize("NFC",value.strip().casefold())
+
+
+def folder_collision_keys(value):
+    """Identify ambiguous names without ever selecting a folder by a lossy representation.
+
+    :param value: Original title or selector, including any invisible formatting.
+    :returns: Comparison keys for the sanitized display and for text without format controls,
+        grapheme joiners or variation selectors. Emoji remain intact in the actual preview.
+    """
+    # Mongolian free variation selectors are nonspacing marks, outside both standard ranges.
+    visible = "".join(char for char in value if unicodedata.category(char)!="Cf"
+                      and char not in "\u180b\u180c\u180d\u180f"
+                      and char!="\u034f" and not "\ufe00"<=char<="\ufe0f"
+                      and not "\U000e0100"<=char<="\U000e01ef")
+    return {folder_name_key(folder_title(value)),folder_name_key(folder_title(visible))}
+
+
+def folder_matches(db,account,selector_text,query=None,*,expected_id=None,expected_title=None,consumer=None):
     """Resolve a folder and its members inside the caller's single SQLite snapshot.
 
     :param db: CLI connection with an open transaction.
@@ -375,14 +413,23 @@ def folder_matches(db,account,selector_text,query=None,*,expected_id=None,expect
     :param query: Optional existing source search expression.
     :param expected_id: Original folder ID when rechecking the operator's selector after a refresh.
     :param expected_title: Exact operator-supplied title guard against numeric ID reuse.
+    :param consumer: Optional existing recipient for distinguishing already subscribed rows.
     :returns: Directory timestamp, folder summary and candidate dictionaries.
     :raises DirectoryError: Missing, ambiguous or incomplete folder.
     """
-    checked,rows = folder_rows(db,account)
-    value = selector_text.strip().casefold()
-    matches = [row for row in rows if (str(row["folder_id"]) if value.isdecimal() else row["title"].strip().casefold())==value]
+    if consumer is not None and not db.execute("SELECT 1 FROM consumers WHERE id=?",(consumer,)).fetchone():
+        raise DirectoryError("Unknown consumer. No changes made.")
+    checked,rows = folder_rows(db,account,retain_identity=True)
+    value = folder_name_key(selector_text)
     if not value:
         raise DirectoryError("Supply a folder ID or title.")
+    if value.isdecimal():
+        matches = [row for row in rows if str(row["folder_id"])==value]
+    else:
+        keys = folder_collision_keys(selector_text)
+        if sum(bool(keys & folder_collision_keys(row["title"])) for row in rows)>1:
+            raise DirectoryError("Ambiguous displayed folder name. Use the folder ID.")
+        matches = [row for row in rows if folder_name_key(row["title"])==value]
     if not matches:
         raise FolderUnavailable("Folder not found. Check folder-list and refresh this account.")
     if len(matches)>1:
@@ -394,22 +441,35 @@ def folder_matches(db,account,selector_text,query=None,*,expected_id=None,expect
         raise DirectoryError("Folder title differs from the expected title. Review folder-list before retrying.")
     if folder["resolution_status"]!="ready":
         raise FolderUnavailable("Incomplete folder membership. Refresh and retry.",folder["folder_id"])
-    return checked,folder,search(db,account,query,folder["folder_id"])
+    items = search(db,account,query,folder["folder_id"])
+    if consumer is not None:
+        granted = {row[0] for row in db.execute("SELECT source FROM routes WHERE account=? AND consumer=?",(account,consumer))}
+        for item in items:
+            if item["status"]=="REGISTERED" and item["source_id"] in granted:
+                item["status"] = "SUBSCRIBED"
+    return checked,folder,items
 
 
-def register_folder(db,account,folder_id,selected,*,selector_text=None,refreshed=False,expected_title=None):
+def register_folder(db,account,folder_id,selected,*,selector_text=None,refreshed=False,expected_title=None,
+                    consumer=None,allow_new=True):
     """Revalidate a confirmed batch against fresh daemon data and commit it atomically.
 
     :param db: Idle CLI ledger, unlocked while waiting for the daemon.
     :param account: Verified account label.
     :param folder_id: Account-local ID from the preview, potentially reusable after deletion.
-    :param selected: New candidates from that preview, never expanded on refresh.
+    :param selected: Actionable candidates from that preview, never expanded on refresh.
     :param selector_text: Original title or ID. Internal ID-only callers can omit this.
     :param refreshed: True only for unattended imports already refreshed before selection.
     :param expected_title: Numeric selector's preview title. Only an interactive operator may confirm a rename.
-    :returns: Number added, already registered and disabled among these candidates.
-    :raises DirectoryError: A selected conversation disappeared or changed before commit.
+    :param consumer: Optional recipient of grants committed together with new registrations.
+    :param allow_new: False for subscription-only operations, which cannot register sources.
+    :returns: Counts of new registrations, existing registrations, paused sources and new grants.
+    :raises DirectoryError: An unattended grant lacks its ID and title guard or the selection became stale.
     """
+    if refreshed and consumer is not None and (
+            not expected_title or not expected_title.strip() or
+            (selector_text is not None and selector_text.strip()!=str(folder_id))):
+        raise DirectoryError("Unattended grants require a numeric folder ID and exact expected title.")
     if not refreshed:
         request_refresh(db,account)
         if expected_title is not None:
@@ -417,7 +477,7 @@ def register_folder(db,account,folder_id,selected,*,selector_text=None,refreshed
                 db.execute("BEGIN")
                 _,folder,_ = folder_matches(db,account,str(folder_id))
             if folder["title"]!=expected_title:
-                prompt = f"Folder {folder_id} changed from {display(expected_title)} to {display(folder['title'])}. Confirm these sources? [y/N] "
+                prompt = f"Folder {folder_id} changed from {folder_title(expected_title)} to {folder_title(folder['title'])}. Confirm these sources? [y/N] "
                 if not sys.stdin.isatty() or input(prompt).strip().casefold() not in ("y","yes"):
                     raise DirectoryError("Cancelled.")
                 expected_title = folder["title"]
@@ -425,9 +485,10 @@ def register_folder(db,account,folder_id,selected,*,selector_text=None,refreshed
         db.execute("BEGIN IMMEDIATE")
         online(db,account)
         _,_,items = folder_matches(db,account,selector_text if selector_text is not None else str(folder_id),
-                                   expected_id=folder_id,expected_title=expected_title)
+                                   expected_id=folder_id,expected_title=expected_title,consumer=consumer)
         current = {item["source_id"]:item for item in items}
         inserts = []
+        grants = []
         registered = disabled = 0
         for item in selected:
             source = item["source_id"]
@@ -435,10 +496,16 @@ def register_folder(db,account,folder_id,selected,*,selector_text=None,refreshed
             if not fresh or any(fresh[key]!=item[key] for key in ("name","kind","usernames")):
                 raise DirectoryError("Folder membership or conversation details changed. Review and confirm again.")
             if fresh["status"]=="NEW":
+                if not allow_new or item["status"]!="NEW":
+                    raise DirectoryError("Source registration changed. Review and confirm again.")
                 inserts.append((account,source,item["name"]))
             elif fresh["status"]=="DISABLED":
                 disabled += 1
+                continue
             else:
                 registered += 1
+            if consumer is not None and fresh["status"]!="SUBSCRIBED":
+                grants.append((consumer,account,source))
         db.executemany("INSERT INTO sources VALUES (?,?,?)",inserts)
-    return len(inserts),registered,disabled
+        db.executemany("INSERT INTO routes VALUES (?,?,?)",grants)
+    return len(inserts),registered,disabled,len(grants)

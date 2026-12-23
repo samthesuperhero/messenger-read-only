@@ -24,7 +24,7 @@ Expect `{"status":"ready"}`. On a new installation, **skip to step 3**.
 
 ## 2. Update an existing installation
 
-Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-0112) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
+Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-0113) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
 
 ```bash
 cd ./messenger-read-only
@@ -107,7 +107,7 @@ mro source-add primary "$source_id" "$source_name"
 
 ### Import a Telegram folder once
 
-Use the account label from step 3. Replace `2` with the ID shown by `folder-list`, or use an exact folder title such as `News`. Titles ignore case. Use IDs for duplicate or numeric names. The directory includes your existing custom and shared folders.
+Use the account label from step 3. Replace `2` with the ID shown by `folder-list`, or use an exact folder title such as `News`. Name lookup ignores case and accepts canonically equivalent Unicode spellings. Use IDs for numeric names or if names collide after normalization, removal of invisible formatting or terminal sanitization. The directory includes your existing custom and shared folders.
 
 ```bash
 mro source-refresh primary
@@ -128,7 +128,7 @@ To **add every new conversation** in the preview, use the following command and 
 mro source-add primary --folder 2 --all
 ```
 
-For **unattended import**, choose one of the following forms. Starting in 0.1.12, numeric IDs require `--expect-title` with the exact title, including case and emoji. Replace `2` and `News` with the intended folder's ID and title. Keep the expected title fixed in the script so an unexpected rename or reused ID stops the import.
+For **unattended registration without a consumer**, choose one of the following forms. A title alone follows the current name across runs. For a fixed folder use the numeric ID and `--expect-title` with the exact original title, including case and emoji. Replace `2` and `News` with the intended folder's ID and title. Keep the expected title fixed in the script so an unexpected rename or reused ID stops the import.
 
 ```bash
 mro source-add primary --folder "News" --all --yes
@@ -139,7 +139,7 @@ Unattended imports select new conversations from a fresh scan. A known title mus
 
 Registration retries a missing or unavailable cached folder once through the running service. Ambiguous titles require an ID. Interactive imports recheck empty or fully registered folders and refresh after confirmation. Only confirmed conversations are added. If a numeric folder's title changes after the preview, check the second prompt before proceeding.
 
-Existing labels and disabled sources stay unchanged. Folder changes never add or remove registrations automatically. Repeat the import to pick up new members. Check `mro status` and subscribe consumers separately. Folder import grants no access and starts no backfill.
+Existing labels and disabled sources stay unchanged. Folder changes never add or remove registrations automatically. Repeat the import to pick up new members. The commands above register sources without granting consumer access. See [folder subscriptions](#subscribe-a-consumer-to-a-folder-once) to grant access separately or during registration.
 
 ### Pause or resume a registered source
 
@@ -179,7 +179,7 @@ mro consumer-set reader \
   --callback-token-file /etc/messenger-read-only/secrets/reader/callback.secret
 ```
 
-Grant access to one monitored conversation. Repeat for every account and source the consumer should receive. Use `mro status` to find the signed ID and verify the new route.
+Grant access to one monitored conversation or use the folder commands below. Use `mro status` to find the signed ID and verify the new route.
 
 ```bash
 read -rp 'Monitored chat or channel ID: ' source_id
@@ -192,6 +192,35 @@ Once `reader` is registered, you can add another source and subscribe the consum
 ```bash
 mro source-add primary --find "@example_channel" --consumer reader
 ```
+
+### Subscribe a consumer to a folder once
+
+Use an existing consumer such as `reader` and an account such as `primary`. Replace `News` with the folder name from `mro folder-list primary`. Choose one command for the access you intend to grant.
+
+**Subscribe registered sources only.** The first command prompts for row numbers such as `1,3,5-8` or `all`. The second selects all eligible rows. Both ask for confirmation. Unregistered conversations stay unregistered.
+
+```bash
+mro subscribe reader primary --folder "News"
+mro subscribe reader primary --folder "News" --all
+```
+
+**Register and subscribe together.** These commands also register selected new conversations. They grant access to selected enabled sources even if you registered them earlier. The service saves new registrations and grants together in one transaction.
+
+```bash
+mro source-add primary --folder "News" --consumer reader
+mro source-add primary --folder "News" --consumer reader --all
+```
+
+Review the account, consumer and signed IDs before answering `y`. Press Enter to cancel. Both workflows skip disabled sources and existing grants. Changes to the Telegram folder never grant or revoke access automatically. Repeat the command for new members and check the routes in `mro status`.
+
+**Unattended grants require both a numeric folder ID and an exact expected title.** Replace `2` and `News` with the intended pair. Keep both fixed across retries. A title alone is rejected with `--all --yes` when granting access. Supply each of `--folder`, `--expect-title` and `--consumer` at most once. The same [folder identity checks](#import-a-telegram-folder-once) apply to both commands.
+
+```bash
+mro subscribe reader primary --folder 2 --expect-title "News" --all --yes
+mro source-add primary --folder 2 --expect-title "News" --consumer reader --all --yes
+```
+
+### Request history for one source
 
 **Optional history request.** Send the last seven days of available history for the same source. Reuse the key to retry this request. Choose a new key for a separate scan.
 

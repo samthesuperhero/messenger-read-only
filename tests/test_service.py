@@ -10,10 +10,11 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from telethon import types
+from telethon import errors, types
 
 from messenger_read_only.config import Policy
 from messenger_read_only.db import connect, migrate
@@ -63,6 +64,53 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.db.execute("INSERT INTO consumers VALUES (?,?,?,?,?)",(consumer,hashlib.sha256(consumer.encode()).hexdigest(),"http://127.0.0.1/live","http://127.0.0.1/history",str(self.token_file)))
             self.db.execute("INSERT INTO routes VALUES ('alice','a','-10')")
             self.db.execute("INSERT INTO media(id,account,source,post,native,mime) VALUES ('f','a','-10',1,'photo:1','image/jpeg')")
+
+    async def test_missing_key_http(self):
+        """F10. Map temporary key loss to the contracted JSON responses for authorized requests only."""
+        with self.db:
+            self.db.execute("INSERT INTO directory_state(account,checked) VALUES ('a',unixepoch())")
+        self.cache.fetch = AsyncMock(side_effect=errors.AuthKeyNotFound())
+        app = application(self.db,self.cache,clients={"a":object()})
+        with patch("messenger_read_only.http.details",side_effect=errors.AuthKeyNotFound()) as details:
+            async with TestClient(TestServer(app)) as client:
+                for path,code in (("/v1/accounts/a/sources/-10","source_temporarily_unavailable"),
+                                  ("/v1/attachments/photo:1","attachment_temporarily_unavailable")):
+                    with self.subTest(path=path):
+                        denied = await client.get(path,headers={"Authorization":"Bearer bob"})
+                        self.assertEqual(denied.status,404)
+                        result = await client.get(path,headers={"Authorization":"Bearer alice"})
+                        self.assertEqual(result.status,503)
+                        self.assertEqual(await result.json(),{"error":{"code":code,"message":code.replace("_"," ")}})
+        details.assert_awaited_once()
+        self.cache.fetch.assert_awaited_once()
+        self.assertFalse(list(self.cache.root.iterdir()))
+
+    async def test_missing_key_copy_fallback(self):
+        """F10. Skip a failing copy and an ungranted copy before serving another granted source."""
+        with self.db:
+            self.db.execute("INSERT INTO accounts(id,identity) VALUES ('b',2),('c',3)")
+            self.db.execute("INSERT INTO sources VALUES ('b','-10','second'),('c','-10','third')")
+            self.db.execute("INSERT INTO routes VALUES ('alice','c','-10')")
+            self.db.execute("INSERT INTO media(id,account,source,post,native,mime,access) VALUES ('g','b','-10',1,'photo:1','image/jpeg',1),('h','c','-10',1,'photo:1','image/jpeg',2)")
+        original = self.cache.fetch
+        seen = []
+
+        async def fetch(row,writer):
+            """Fail the preferred account and allow the older authorized copy to complete.
+
+            :param row: One authorized media row.
+            :param writer: Temporary cache output owned by MediaCache.
+            """
+            seen.append(row["account"])
+            if row["account"]=="c":
+                raise errors.AuthKeyNotFound()
+            await original(row,writer)
+
+        self.cache.fetch = fetch
+        result = await self.client.get("/v1/attachments/photo:1",headers={"Authorization":"Bearer alice"})
+        self.assertEqual(result.status,200)
+        self.assertEqual(await result.read(),b"example")
+        self.assertEqual(seen,["c","a"])
 
     async def test_source_switch(self):
         """Hide paused pairs, retain grants and data, reject ambiguous labels and resume work."""

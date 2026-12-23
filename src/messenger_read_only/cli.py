@@ -22,6 +22,23 @@ from .events import job_status, request_job
 from .maintenance import failures, resolve, storage
 
 
+class SingleValue(argparse.Action):
+    """Reject repeated selectors instead of silently replacing an earlier recipient or folder."""
+
+    def __call__(self,parser,namespace,values,option_string=None):
+        """Store one explicitly supplied, validated option in the current parse only.
+
+        :param parser: Subparser handling the current command.
+        :param namespace: Parsed arguments with None for each absent selector.
+        :param values: Converted option value, including an explicitly supplied empty string.
+        :param option_string: Option spelling supplied by argparse.
+        :raises argparse.ArgumentError: This option already appeared in the command.
+        """
+        if getattr(namespace,self.dest,None) is not None:
+            raise argparse.ArgumentError(self,"may only be supplied once")
+        setattr(namespace,self.dest,values)
+
+
 def parser() -> argparse.ArgumentParser:
     """Describe the supported CLI without initializing any network resources."""
     cli = argparse.ArgumentParser(prog="messenger-read-only")
@@ -51,17 +68,14 @@ def parser() -> argparse.ArgumentParser:
     source.add_argument("source",nargs="?",type=source_id,help="signed ID from account-dialogs")
     source.add_argument("name",nargs="?",help="operator display name")
     source.add_argument("--find",help="select by name, @username or message link")
-    source.add_argument("--consumer",type=label,help="also grant this consumer access")
-    source.add_argument("--folder",help="import once from a folder ID or exact title")
-    source.add_argument("--expect-title",help="required exact title for unattended numeric folder imports")
-    source.add_argument("--all",action="store_true",help="select every new source in the folder")
-    source.add_argument("--yes",action="store_true",help="confirm --folder --all without prompting")
+    source.add_argument("--consumer",type=label,action=SingleValue,help="also grant this consumer access")
+    folder_options(source)
     for command in ("account-dialogs","source-find","source-refresh","folder-list"):
         action = subs.add_parser(command,help="read or refresh one account's membership directory")
         action.add_argument("account",type=label)
         if command=="source-find":
             action.add_argument("query",nargs="?",help="name, @username or message link")
-            action.add_argument("--folder",help="restrict to a folder ID or exact title")
+            action.add_argument("--folder",action=SingleValue,help="restrict to a folder ID or exact title")
     dest = subs.add_parser("consumer-set",help="create or rotate a consumer registration")
     dest.add_argument("consumer",type=label)
     for name in ("live","history"):
@@ -72,11 +86,27 @@ def parser() -> argparse.ArgumentParser:
         sub = subs.add_parser(name)
         sub.add_argument("consumer",type=label)
         sub.add_argument("account",type=label)
+        if name=="subscribe":
+            sub.allow_abbrev = False
+            sub.add_argument("source",nargs="?",type=source_id,help="signed source ID unless using --folder")
+            folder_options(sub)
+            continue
         sub.add_argument("source",type=source_id)
         if name == "backfill":
             sub.add_argument("days",type=int)
             sub.add_argument("--key",help="reuse this key to safely retry a submission")
     return cli
+
+
+def folder_options(command: argparse.ArgumentParser) -> None:
+    """Attach one-time folder selection and explicit confirmation flags.
+
+    :param command: Source registration or subscription subparser to extend in place.
+    """
+    command.add_argument("--folder",action=SingleValue,help="folder ID or title. Unattended grants require an ID and --expect-title")
+    command.add_argument("--expect-title",action=SingleValue,help="required exact title for unattended numeric folder operations")
+    command.add_argument("--all",action="store_true",help="select every eligible source in the folder")
+    command.add_argument("--yes",action="store_true",help="confirm --folder --all without prompting")
 
 
 async def login(cfg: Settings, db: sqlite3.Connection, account: str, reauthorize: bool = False) -> None:
@@ -205,8 +235,10 @@ def run(args: argparse.Namespace) -> None:
             print(f"{'Enabled' if enabled else 'Disabled'} {source} on {args.account}.")
         elif args.action=="folder-list" or getattr(args,"folder",None) is not None:
             folder_cli.run(db,args)
-        elif args.action=="source-add" and (args.all or args.yes or args.expect_title is not None):
+        elif args.action in ("source-add","subscribe") and (args.all or args.yes or args.expect_title is not None):
             raise directory.DirectoryError("--all, --yes and --expect-title require --folder.")
+        elif args.action=="subscribe" and args.source is None:
+            raise directory.DirectoryError("Supply a signed source ID or --folder.")
         elif args.action=="source-find":
             if args.query is None:
                 raise directory.DirectoryError("Supply a query or --folder.")

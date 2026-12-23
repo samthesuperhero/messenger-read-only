@@ -1,4 +1,4 @@
-# Message consumer handover 0.1.12
+# Message consumer handover 0.1.13
 
 This revision adds authenticated source visibility. Callback envelope 0.1 is unchanged.
 

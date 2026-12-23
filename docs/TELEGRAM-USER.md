@@ -65,3 +65,9 @@ Folder metadata and inherited notification reads share an eight-second network d
 ## Account isolation in 0.1.12
 
 A transport AuthKeyNotFound error can be temporary. The supervisor reports auth_key_unavailable and retries after 30 seconds with the same session. Affected backfill pages remain pending. PolicyDenied reports policy_denied and retries after 300 seconds. This local guard failure calls for a configuration or code review. Explicit revoked-session responses still report reauthorization_required. Folder readers propagate these failures to supervision without publishing a new snapshot.
+
+## Folder access in 0.1.13
+
+Subscription and combined registration use the existing verified daemon directory and local routes. No additional upstream permissions are needed. When a folder list cannot be read, the last known names and IDs remain private and unavailable for selection until refresh succeeds. Use numeric IDs and fixed exact titles for unattended grants. Review interactive selections when both identifiers could have been reused.
+
+Unattended folder grants require a fixed numeric folder ID and an exact expected title for every attempt. The CLI rejects ambiguous title selectors even when invisible formatting differs. A temporary missing session key during a consumer read follows the existing retryable HTTP response contract.
