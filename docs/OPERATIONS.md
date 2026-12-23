@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.9 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.10 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -151,3 +151,7 @@ Follow the existing backup and update procedure. Upgrades from 0.1.7 keep schema
 ## Upgrade to 0.1.7
 
 Take the [protected database and session backup](#upgrade-to-015) before running the updater. Migration 0009 replaces the directory table and preserves its snapshot, refresh tickets, registrations and grants. Once the account is online, refresh the directory if needed and explicitly add and subscribe the desired chat. An older release requires the matching pre-upgrade database snapshot for rollback because its migration ledger ends at 0008.
+
+## Upgrade to 0.1.10
+
+Take the [protected backup](#upgrade-to-015) before update. Migration 0011 enables all existing registrations. Restore the previous database and release together on rollback. Deploy the consumer visibility filter before relying on hiding. Use the [CLI examples](../README.md#pause-or-resume-a-registered-source) and compare status, authenticated source lists, live traffic and exports before, during and after a pause. The service needs no restart for toggles. Subscription counts include disabled registrations. Paused jobs and pending callbacks retain their quota usage. Normal expiry and cache eviction continue. Check directory membership if an enabled source remains offline.

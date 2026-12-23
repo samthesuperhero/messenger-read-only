@@ -135,3 +135,7 @@ Accepted. The operator selected the full field bundle C and mandatory account an
 ## D026 — Cross-account attachment downloads, 21.12.2026
 
 Accepted for 0.1.9 per operator request. Supersede the public scoped reference in D013 for new descriptors. Use the stored typed native identity as one string in id and the download path. A bare number risks collisions between photos and documents and loss of integer precision. Keep scoped keys privately for cache isolation and legacy requests. Index native identities in migration 0010, retain all existing rows and queued bodies, and resolve downloads only through current grants. Test migration failure and retry, type separation, repeated objects, unavailable copies and grant changes. Restore the matching database backup on downgrade. No dependency changes.
+
+## D027 - Reversible source visibility, 23.12.2026
+
+Use account-scoped signed IDs and exact registered labels to avoid affecting another account. Numeric selectors prefer IDs with an explicit label override. Reject ambiguity. Keep pause markers separate from membership, grants and messages so discovery cannot undo a pause. A consumer-scoped enabled list supports filtering historical rows without deleting them. The operator must identify the external UI and XLSX checkout for integration. No dependency or deployment selection changes.

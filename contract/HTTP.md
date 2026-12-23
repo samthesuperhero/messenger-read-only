@@ -1,12 +1,24 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract for release 0.1.9, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `Document:9007199254741993` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
+**Consumer contract for release 0.1.10, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `Document:9007199254741993` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
 
 Live collection and backfill share subscription scope for eligible one-to-one chats, groups and channels. Existing queued callbacks can still arrive after collection stops. Both delivery endpoints may receive older envelopes while pending work drains. Implement [reconciliation](#reconcile-a-post) before using callbacks to update a current-state view.
 
+## List visible sources
+
+Authenticated `GET /v1/sources` takes no body. The uncached 200 response lists only this caller's enabled grants, independent of temporary upstream outages. Example response for one grant follows.
+
+```json
+{"sources":[{"account_id":"a1","source_id":"-1000000000007"}]}
+```
+
+Refresh on UI load, periodically while open and before each XLSX export. Intersect local data with the returned pairs before listing sources, searching, counting, showing messages or generating spreadsheets. Match both strings exactly. An empty array hides everything. On failure, suppress results and report an unavailable list. Keep local rows so enabling restores visibility. Discard stale selections and cached output for absent pairs.
+
+Disabling pauses queued callbacks and scans. An in-flight callback can still arrive. Acknowledge and retain it normally without making it visible. New backfill and detail requests for that pair return 404. Existing job progress remains queryable. A shared attachment can still be fetched through another enabled grant.
+
 ## Connections and authorization
 
-The aggregator's API binds to IPv4 loopback (`127.0.0.1`) on its host. Get the API origin and an approved network path from the operator. A remote consumer needs an operator-provided way to reach that API. The operator configures the consumer's live and backfill callback URLs, grants account/source subscriptions and provides two separate bearer credentials. There is no subscription discovery or provisioning endpoint in this contract. Send the API credential on requests to `/v1/` and verify the callback credential on both incoming POST routes before processing the body. Send the credential as a Bearer token in the `Authorization` header. Store both secrets in the consumer's normal secret store and omit them from logs and URLs. Callback destinations use HTTPS or HTTP on numeric loopback and must be reachable by the aggregator. API request bodies and callbacks use UTF-8 JSON. Attachment responses stream binary data.
+The aggregator's API binds to IPv4 loopback (`127.0.0.1`) on its host. Get the API origin and an approved network path from the operator. A remote consumer needs an operator-provided way to reach that API. The operator configures the consumer's live and backfill callback URLs, grants account/source subscriptions and provides two separate bearer credentials. Consumers can list enabled grants. Provisioning remains operator-only. Send the API credential on requests to `/v1/` and verify the callback credential on both incoming POST routes before processing the body. Send the credential as a Bearer token in the `Authorization` header. Store both secrets in the consumer's normal secret store and omit them from logs and URLs. Callback destinations use HTTPS or HTTP on numeric loopback and must be reachable by the aggregator. API request bodies and callbacks use UTF-8 JSON. Attachment responses stream binary data.
 
 ## Look up source details
 

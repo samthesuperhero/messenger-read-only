@@ -201,7 +201,7 @@ class Monitor:
             return
         if not self.member(job["account"],job["source"]):
             with self.db:
-                self.db.execute("UPDATE jobs SET failure='source_unavailable' WHERE id=?", (job["id"],))
+                self.db.execute("UPDATE jobs SET failure='source_unavailable' WHERE id=? AND NOT EXISTS (SELECT 1 FROM disabled_sources x WHERE x.account=jobs.account AND x.source=jobs.source)", (job["id"],))
             return
         count = 0
         lower = job["upper"] - 86400 * job["depth"]
@@ -216,7 +216,7 @@ class Monitor:
                         enqueue(self.db,job["account"],job["source"],message.id,"post.snapshot",message,job["id"],job["consumer"])
                     self.db.execute("UPDATE jobs SET cursor=? WHERE id=?", (message.id,job["id"]))
                 count += 1
-        if count < 64:
+        if count < 64 and self.member(job["account"],job["source"]):
             with self.db:
                 self.db.execute("UPDATE jobs SET scanned=1 WHERE id=?", (job["id"],))
 
@@ -247,12 +247,12 @@ class Monitor:
                         self.db.execute("UPDATE jobs SET failure='invalid_source' WHERE id=?", (job["id"],))
                 except (errors.ChannelPrivateError,errors.ChatAdminRequiredError,errors.PeerIdInvalidError):
                     with self.db:
-                        self.db.execute("UPDATE jobs SET failure='source_unavailable' WHERE id=?", (job["id"],))
+                        self.db.execute("UPDATE jobs SET failure='source_unavailable' WHERE id=? AND NOT EXISTS (SELECT 1 FROM disabled_sources x WHERE x.account=jobs.account AND x.source=jobs.source)", (job["id"],))
                 except (ValueError,OSError,errors.RPCError):
                     retry = max(retry,clock.time()+30)
 
         while True:
-            rows = self.db.execute("SELECT * FROM jobs WHERE account=? AND scanned=0 AND failure IS NULL ORDER BY rowid",(account,)).fetchall()
+            rows = self.db.execute("SELECT * FROM jobs WHERE account=? AND NOT EXISTS (SELECT 1 FROM disabled_sources x WHERE x.account=jobs.account AND x.source=jobs.source) AND scanned=0 AND failure IS NULL ORDER BY rowid",(account,)).fetchall()
             jobs = iter(rows)
             async with asyncio.TaskGroup() as group:
                 for _ in range(min(limit,len(rows))):

@@ -47,3 +47,7 @@ Set `[media] cache_idle_days` to a positive whole number, default 60. Measure el
 ## On-demand source profiles
 
 The HTTP handler joins consumer routes, active sources and the latest successful directory check. It borrows the verified monitor client for up to 15 seconds of upstream work and rechecks the grant, kind and client before returning the result. profiles.py matches the signed peer and full record ID and selects only contract fields. The application adds no profile table or response cache. Linked IDs grant no additional access.
+
+## Source visibility
+
+Migration 0011 subtracts durable account/source pause markers from registrations and grants. Monitoring uses enabled registrations intersected with directory membership. The account session and discovery stay online for other sources. Existing job cursors and delivery envelopes remain stored. The dispatcher excludes paused envelopes before limiting work and checks again before sending. Network operations already in flight can finish. The consumer owns message storage and applies the authenticated enabled grant list independently of directory availability.

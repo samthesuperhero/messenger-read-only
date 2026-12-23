@@ -86,6 +86,16 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
             db.execute("SELECT 1 FROM migrations WHERE version=1").fetchone()
         return web.json_response({"status":"ready" if request.path == "/ready" else "alive"})
 
+    async def visible_sources(request: web.Request) -> web.Response:
+        """List enabled grants for filtering consumer views and exports, even during outages.
+
+        :param request: Authenticated consumer request with no required arguments.
+        :returns: Uncached account and source ID pairs. Omitted pairs must stay hidden.
+        """
+        rows = db.execute("""SELECT account AS account_id,source AS source_id FROM enabled_routes
+                             WHERE consumer=? ORDER BY account,source""",(request[CONSUMER],))
+        return web.json_response({"sources":[dict(row) for row in rows]},headers={"Cache-Control":"no-store"})
+
     async def profile(request: web.Request) -> web.Response:
         """Read a subscribed profile with bounded latency and recheck access after I/O.
 
@@ -151,7 +161,7 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
         identifier = request.match_info["file"]
         consumer = request[CONSUMER]
         # Old URLs address a single private key. Native IDs can have several granted copies.
-        copies = db.execute("""SELECT m.id FROM media m JOIN routes r USING(account,source)
+        copies = db.execute("""SELECT m.id FROM media m JOIN enabled_routes r USING(account,source)
                                WHERE (m.native=? OR m.id=?) AND r.consumer=?
                                ORDER BY m.access DESC, m.rowid DESC""",(identifier,identifier,consumer)).fetchall()
         response = None
@@ -160,7 +170,7 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
                 missing = unavailable = False
                 for copy in copies:
                     # A previous network wait may have outlived a grant.
-                    row = db.execute("SELECT m.* FROM media m JOIN routes r USING(account,source) WHERE m.id=? AND r.consumer=?", (copy["id"],consumer)).fetchone()
+                    row = db.execute("SELECT m.* FROM media m JOIN enabled_routes r USING(account,source) WHERE m.id=? AND r.consumer=?", (copy["id"],consumer)).fetchone()
                     if row is None:
                         continue
                     try:
@@ -178,7 +188,7 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
                     if missing:
                         return problem(410,"attachment_unavailable")
                     return problem(404,"not_found")
-                if not db.execute("SELECT 1 FROM routes WHERE consumer=? AND account=? AND source=?",(consumer,row["account"],row["source"])).fetchone():
+                if not db.execute("SELECT 1 FROM enabled_routes WHERE consumer=? AND account=? AND source=?",(consumer,row["account"],row["source"])).fetchone():
                     return problem(404,"not_found")
                 media_type = row["mime"] or ""
                 if not re.fullmatch(r"[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+",media_type):
@@ -203,6 +213,7 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
 
     for path in ("/health","/ready","/version"):
         app.router.add_get(path,health)
+    app.router.add_get("/v1/sources",visible_sources,allow_head=False)
     app.router.add_get("/v1/accounts/{account}/sources/{source}",profile,allow_head=False)
     app.router.add_post("/v1/backfills",submit)
     app.router.add_get("/v1/backfills/{job}",progress)
@@ -218,6 +229,9 @@ async def attempt(db: sqlite3.Connection, client: aiohttp.ClientSession, row: sq
     :param row: Work snapshot including credentials path and stable body.
     :param policy: Blocking threshold and local retry ceiling in seconds.
     """
+    # A separate operator process may have paused this source since task creation.
+    if not db.execute("SELECT 1 FROM dispatchable_deliveries WHERE consumer=? AND event=?",(row["consumer"],row["event"])).fetchone():
+        return
     delay = min(policy.retry_max_seconds,2 ** min(row["attempts"],31))
     success = permanent = False
     reason = "transport_unavailable"
@@ -256,9 +270,9 @@ async def deliver(db: sqlite3.Connection, consumer: str, policy: Policy = Policy
         while True:
             active = {event:task for event,task in active.items() if not task.done()}
             if len(active) < limit:
-                rows = db.execute("""SELECT d.*,c.live,c.history,c.secret_path FROM deliveries d JOIN consumers c ON c.id=d.consumer
-                                     WHERE d.consumer=? AND done=0 AND abandoned=0 AND due<=?
-                                     ORDER BY due,d.rowid LIMIT ?""",(consumer,time.time(),limit)).fetchall()
+                rows = db.execute("""SELECT d.*,c.live,c.history,c.secret_path FROM dispatchable_deliveries d JOIN consumers c ON c.id=d.consumer
+                                     WHERE d.consumer=? AND due<=?
+                                     ORDER BY due,d.queue_position LIMIT ?""",(consumer,time.time(),limit)).fetchall()
                 for row in rows:
                     if row["event"] not in active:
                         active[row["event"]] = group.create_task(attempt(db,client,row,policy))

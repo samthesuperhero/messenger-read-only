@@ -13,6 +13,32 @@ from messenger_read_only.db import connect, migrate
 class MigrationTests(unittest.TestCase):
     """Use fixture databases only and verify durability through new connections."""
 
+    def test_disable_upgrade(self) -> None:
+        """Roll back interrupted view replacement, retry and retain the pause across restarts."""
+        with tempfile.TemporaryDirectory() as tmp, closing(connect(Path(tmp)/"state.db")) as db:
+            root = Path(tmp)
+            package = Path(__file__).parents[1]/"src/messenger_read_only"
+            for number in range(1,11):
+                name = f"{number:04d}.sql"
+                (root/name).write_bytes((package/name).read_bytes())
+            migrate(db,root)
+            with db:
+                db.execute("INSERT INTO accounts(id,identity) VALUES ('a',42)")
+                db.execute("INSERT INTO directory VALUES ('a','-4','group','group','[]')")
+                db.execute("INSERT INTO sources VALUES ('a','-4','existing')")
+            incoming = root/"0011.sql"
+            incoming.write_bytes((package/incoming.name).read_bytes()+b"\nBROKEN SQL;")
+            with self.assertRaises(sqlite3.Error):
+                migrate(db,root)
+            self.assertEqual(db.execute("SELECT label FROM active_sources").fetchone()[0],"existing")
+            migrate(db)
+            self.assertEqual(db.execute("SELECT label FROM active_sources").fetchone()[0],"existing")
+            with db:
+                db.execute("INSERT INTO disabled_sources VALUES ('a','-4')")
+            migrate(db)
+            self.assertIsNone(db.execute("SELECT * FROM active_sources").fetchone())
+            self.assertEqual(db.execute("SELECT label FROM sources").fetchone()[0],"existing")
+
     def test_media_index_retry(self):
         """Rollback a failed index build and preserve duplicate native IDs and old references on retry."""
         with tempfile.TemporaryDirectory() as tmp, closing(connect(Path(tmp)/"state.db")) as db:

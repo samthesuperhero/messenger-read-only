@@ -66,7 +66,9 @@ def observation(db: sqlite3.Connection, account: str, source: str, event: str, c
 
 
 def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: str, message=None, job: str | None = None, consumer: str | None = None) -> None:
-    """Record a scoped observation and fan it out inside the caller's transaction.
+    """Record an enabled observation under a writer lock, skipping disabled sources.
+
+    Start a transaction if necessary. The caller owns commit or rollback.
 
     :param db: Backend connection participating in the caller's transaction.
     :param account: Local account label.
@@ -82,6 +84,10 @@ def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: 
         raise ValueError("invalid post observation")
     if (kind=="post.snapshot") != (job is not None) or (job is None) != (consumer is None):
         raise ValueError("invalid delivery scope")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    if db.execute("SELECT 1 FROM disabled_sources WHERE account=? AND source=?",(account,source)).fetchone():
+        return
     payload = json.loads(message.to_json(default=native_json)) if message is not None else None
     event = key(account, source, post, kind, job, payload)
     files = []
@@ -131,7 +137,7 @@ def request_job(db: sqlite3.Connection, consumer: str, account: str, source: str
         raise ValueError("invalid depth or idempotency key")
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if not db.execute("SELECT 1 FROM routes WHERE consumer=? AND account=? AND source=?", (consumer,account,source)).fetchone():
+        if not db.execute("SELECT 1 FROM enabled_routes WHERE consumer=? AND account=? AND source=?", (consumer,account,source)).fetchone():
             raise KeyError("unknown subscription")
         old = db.execute("SELECT id,account,source,depth FROM jobs WHERE consumer=? AND request_key=?", (consumer,token)).fetchone()
         if old:

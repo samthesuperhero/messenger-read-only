@@ -105,6 +105,20 @@ read -rp 'Display name: ' source_name
 mro source-add primary "$source_id" "$source_name"
 ```
 
+### Pause or resume a registered source
+
+Use the account and either the signed ID or the exact display label from `mro status`. These examples assume both selectors refer to the same conversation.
+
+```bash
+mro source-disable primary -1000000000007
+mro source-enable primary "Team chat"
+mro status
+```
+
+Both commands accept either form. Use `mro source-disable primary --label 42` for a numeric label. Duplicate labels require the ID. Commands work offline and repeated requests are safe. The status list retains registrations with `enabled` set to 0 or 1. Registering the same ID again does not clear a pause.
+
+Pausing preserves stored data and subscriptions under the existing retention policy. Queued work resumes on enable. Request a separate backfill for missed history. Consumer applications must [filter their UI and XLSX exports](contract/HTTP.md#list-visible-sources) using the enabled grants.
+
 ## 5. Register a consumer and subscribe it
 
 The example consumer is called `reader`. It runs on this host and accepts HTTP POST requests at `/live` and `/backfill` on port 9090. Replace the label, secret directory and URLs to match your consumer.

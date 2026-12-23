@@ -41,6 +41,11 @@ def parser() -> argparse.ArgumentParser:
     register = subs.add_parser("account-add",help="interactively authorize an existing user account")
     register.add_argument("account",type=label)
     register.add_argument("--reauthorize",action="store_true",help="explicitly replace an existing registration after identity verification")
+    for command in ("source-disable","source-enable"):
+        action = subs.add_parser(command,help="change monitoring without deleting stored data or grants")
+        action.add_argument("account",type=label)
+        action.add_argument("selector",help="signed source ID or exact registered display label")
+        action.add_argument("--label",action="store_true",help="interpret even a numeric selector as a label")
     source = subs.add_parser("source-add",help="monitor an existing private chat, group or channel")
     source.add_argument("account",type=label)
     source.add_argument("source",nargs="?",type=source_id,help="signed ID from account-dialogs")
@@ -157,7 +162,7 @@ def report(db: sqlite3.Connection) -> dict:
             "account_count":db.execute("SELECT count(*) FROM accounts").fetchone()[0],
             "subscription_count":db.execute("SELECT count(*) FROM sources").fetchone()[0],
             "accounts":accounts,
-            "sources":[dict(row) for row in db.execute("SELECT s.*,d.source IS NOT NULL AS member_at_last_check FROM sources s LEFT JOIN directory d USING(account,source) ORDER BY account,source")],
+            "sources":[dict(row) for row in db.execute("SELECT s.*,x.source IS NULL AS enabled,d.source IS NOT NULL AS member_at_last_check FROM sources s LEFT JOIN disabled_sources x USING(account,source) LEFT JOIN directory d USING(account,source) ORDER BY account,source")],
             "consumers":[row[0] for row in db.execute("SELECT id FROM consumers ORDER BY id")],
             "routes":[dict(row) for row in db.execute("SELECT * FROM routes ORDER BY consumer,account,source")],
             "jobs":[job_status(db,*row) for row in db.execute("SELECT consumer,id FROM jobs")],
@@ -189,6 +194,10 @@ def run(args: argparse.Namespace) -> None:
         elif args.action=="account-dialogs":
             for item in directory.search(db,args.account,None):
                 print(json.dumps(item,ensure_ascii=False))
+        elif args.action in ("source-disable","source-enable"):
+            enabled = args.action=="source-enable"
+            source = directory.set_enabled(db,args.account,args.selector,enabled,args.label)
+            print(f"{'Enabled' if enabled else 'Disabled'} {source} on {args.account}.")
         elif args.action=="source-find":
             directory.choose(db,args.account,args.query,False)
         elif args.action=="source-refresh":

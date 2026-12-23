@@ -69,3 +69,7 @@ For D025, keep profiles.py, the HTTP route, service client registry, upstream re
 ## Attachment identity in 0.1.9
 
 Keep the typed identity in events.py aligned with cold fetch validation in monitor.py. Preserve the scoped ledger key for cache paths. Run tests/test_service.py and tests/test_migrations.py for shared downloads, legacy paths and index recovery.
+
+## Source switches in 0.1.10
+
+Review migration 0011, directory resolution, CLI status, event admission, history scheduling and HTTP dispatch together. Run tests/test_migrations.py, tests/test_operator.py and tests/test_service.py for rollback, selector and loopback coverage. Consumer rendering and spreadsheet generation require separate integration tests in the consuming application.

@@ -17,6 +17,7 @@ from telethon import types
 
 from messenger_read_only.config import Policy
 from messenger_read_only.db import connect, migrate
+from messenger_read_only.directory import DirectoryError, set_enabled
 from messenger_read_only.events import enqueue, request_job
 from messenger_read_only.http import application, deliver
 from messenger_read_only.media import MediaCache
@@ -62,6 +63,47 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.db.execute("INSERT INTO consumers VALUES (?,?,?,?,?)",(consumer,hashlib.sha256(consumer.encode()).hexdigest(),"http://127.0.0.1/live","http://127.0.0.1/history",str(self.token_file)))
             self.db.execute("INSERT INTO routes VALUES ('alice','a','-10')")
             self.db.execute("INSERT INTO media(id,account,source,post,native,mime) VALUES ('f','a','-10',1,'photo:1','image/jpeg')")
+
+    async def test_source_switch(self):
+        """Hide paused pairs, retain grants and data, reject ambiguous labels and resume work."""
+        db = self.db
+        headers = {"Authorization":"Bearer alice"}
+        with db:
+            db.execute("INSERT INTO sources VALUES ('a','42','sample')")
+            db.execute("INSERT INTO sources VALUES ('a','43','42')")
+            db.execute("INSERT INTO accounts(id,identity) VALUES ('b',2)")
+            db.execute("INSERT INTO sources VALUES ('b','-10','sample')")
+            db.execute("INSERT INTO routes VALUES ('alice','b','-10')")
+            enqueue(db,"a","-10",1,"post.deleted")
+        with self.assertRaises(DirectoryError):
+            set_enabled(db,"a","sample",False)
+        self.assertEqual(set_enabled(db,"a","42",False,True),"43")
+        job = request_job(db,"alice","a","-10",1,"initial")
+        monitor = Monitor(None,db)
+        monitor.clients["a"] = object()
+        self.assertTrue(monitor.member("a","-10"))
+        set_enabled(db,"a","-10",False)
+        self.assertFalse(monitor.member("a","-10"))
+        await monitor.scan(db.execute("SELECT * FROM jobs").fetchone())
+        self.assertEqual(tuple(db.execute("SELECT scanned,failure FROM jobs").fetchone()),(0,None))
+        with self.assertRaises(KeyError):
+            request_job(db,"alice","a","-10",1,"other")
+        with db:
+            enqueue(db,"a","-10",2,"post.deleted")
+        self.assertEqual([r[0] for r in db.execute("SELECT post FROM posts")],[1])
+        self.assertEqual((await self.client.get("/v1/sources")).status,401)
+        result = await self.client.get("/v1/sources",headers=headers)
+        self.assertEqual(await result.json(),{"sources":[{"account_id":"b","source_id":"-10"}]})
+        other = await self.client.get("/v1/sources",headers={"Authorization":"Bearer bob"})
+        self.assertEqual(await other.json(),{"sources":[]})
+        for path in ("/v1/attachments/f","/v1/accounts/a/sources/-10"):
+            self.assertEqual((await self.client.get(path,headers=headers)).status,404)
+        self.assertEqual(db.execute("SELECT count(*) FROM deliveries").fetchone()[0],1)
+        set_enabled(db,"a","-10",True)
+        self.assertTrue(monitor.member("a","-10"))
+        self.assertEqual(request_job(db,"alice","a","-10",1,"initial"),job)
+        self.assertEqual(len((await (await self.client.get("/v1/sources",headers=headers)).json())["sources"]),2)
+        self.assertEqual((await self.client.get("/v1/attachments/f",headers=headers)).status,200)
 
     async def test_shared_download_id(self):
         """Deduplicate live and snapshot objects across accounts without mixing types or bypassing grants."""
@@ -193,8 +235,12 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
         async with TestServer(sink) as server:
             with self.db:
                 self.db.execute("UPDATE consumers SET live=?,history=? WHERE id='alice'", (str(server.make_url("/live")),str(server.make_url("/history"))))
+            set_enabled(self.db,"a","sample",False)
             task = asyncio.create_task(deliver(self.db,"alice"))
             try:
+                await asyncio.sleep(0.1)
+                self.assertFalse(received)
+                set_enabled(self.db,"a","sample",True)
                 async with asyncio.timeout(5):
                     while self.db.execute("SELECT count(*) FROM deliveries WHERE done=0").fetchone()[0]:
                         await asyncio.sleep(0.01)

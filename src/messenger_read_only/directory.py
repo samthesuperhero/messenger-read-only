@@ -199,7 +199,7 @@ def search(db,account,query):
         raise DirectoryError("Directory not ready. Check account status and run source-refresh.")
     matches = []
     for row in db.execute("""SELECT d.*,s.source IS NOT NULL AS monitored FROM directory d
-                             LEFT JOIN sources s USING(account,source) WHERE d.account=? ORDER BY title,source""",(account,)):
+                             LEFT JOIN enabled_sources s USING(account,source) WHERE d.account=? ORDER BY title,source""",(account,)):
         names = json.loads(row["usernames"])
         if (mode=="source" and value==row["source"] or
             mode=="title" and value in row["title"].casefold() or
@@ -287,4 +287,32 @@ def register(db,args):
             if not db.execute("SELECT 1 FROM consumers WHERE id=?",(args.consumer,)).fetchone():
                 raise DirectoryError("Unknown consumer. No changes made.")
             db.execute("INSERT OR IGNORE INTO routes VALUES (?,?,?)",(args.consumer,account,source))
-    print(f"Monitoring {source} on {account}." + (f" Subscribed {args.consumer}." if args.consumer else ""))
+        enabled = db.execute("SELECT 1 FROM enabled_sources WHERE account=? AND source=?",(account,source)).fetchone()
+    print(f"{'Monitoring' if enabled else 'Still disabled:'} {source} on {account}." + (f" Subscribed {args.consumer}." if args.consumer else ""))
+
+
+def set_enabled(db, account: str, selector: str, enabled: bool, by_label: bool = False) -> str:
+    """Resolve a registration and change its pause marker atomically, even offline.
+
+    :param db: Idle product connection. A writer lock serializes renames and concurrent toggles.
+    :param account: Operator account label limiting the lookup to one registration namespace.
+    :param selector: Signed decimal ID or exact, case-sensitive registered display label.
+    :param enabled: True to resume existing grants and monitoring when membership permits.
+    :param by_label: Force label lookup for numeric display names.
+    :returns: Canonical signed ID, including on repeated requests.
+    :raises DirectoryError: Missing or ambiguous registration. No state is changed.
+    """
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        column = "source" if not by_label and re.fullmatch(r"-?[0-9]+",selector) else "label"
+        rows = db.execute(f"SELECT source FROM sources WHERE account=? AND {column}=? LIMIT 2",(account,selector)).fetchall()
+        if not rows:
+            raise DirectoryError("Unknown registered source. Check status or use --label for a numeric label.")
+        if len(rows)>1:
+            raise DirectoryError("Ambiguous label. Specify the signed source ID.")
+        source = rows[0][0]
+        if enabled:
+            db.execute("DELETE FROM disabled_sources WHERE account=? AND source=?",(account,source))
+        else:
+            db.execute("INSERT OR IGNORE INTO disabled_sources(account,source) VALUES (?,?)",(account,source))
+        return source

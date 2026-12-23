@@ -13,3 +13,7 @@ See the [authenticated account and source lookup](../contract/HTTP.md#look-up-so
 ## Attachment identity in 0.1.9
 
 See the [download contract](../contract/HTTP.md#download-an-attachment). New descriptors use one typed object ID across accounts. Old scoped URLs still require their original route.
+
+## Source visibility in 0.1.10
+
+Use [GET /v1/sources](../contract/HTTP.md#list-visible-sources) for consumer UI and XLSX filtering. The callback envelope stays at 0.1.

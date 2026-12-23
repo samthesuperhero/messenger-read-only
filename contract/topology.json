@@ -1,5 +1,5 @@
 {
-  "version": "0.1.9",
+  "version": "0.1.10",
   "envelope_version": "0.1",
   "observation_scope": ["account_id", "source_id"],
   "post_identity": ["account_id", "source_id", "post_id"],
@@ -17,6 +17,12 @@
       "method": "POST",
       "path": "operator-configured",
       "body": "event"
+    },
+    "sources": {
+      "owner": "aggregator",
+      "method": "GET",
+      "path": "/v1/sources",
+      "body": null
     },
     "source_details": {
       "owner": "aggregator",
