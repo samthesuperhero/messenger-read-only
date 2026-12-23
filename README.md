@@ -24,7 +24,7 @@ Expect `{"status":"ready"}`. On a new installation, **skip to step 3**.
 
 ## 2. Update an existing installation
 
-Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-0111) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
+Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-0112) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
 
 ```bash
 cd ./messenger-read-only
@@ -128,9 +128,16 @@ To **add every new conversation** in the preview, use the following command and 
 mro source-add primary --folder 2 --all
 ```
 
-For unattended import, use `mro source-add primary --folder 2 --all --yes`. This skips the prompt and selects all new conversations from a fresh scan. Interactive imports recheck apparently empty or fully registered folders before reporting that there is nothing to add. After confirmation, the service refreshes again and adds only the confirmed conversations.
+For **unattended import**, choose one of the following forms. Starting in 0.1.12, numeric IDs require `--expect-title` with the exact title, including case and emoji. Replace `2` and `News` with the intended folder's ID and title. Keep the expected title fixed in the script so an unexpected rename or reused ID stops the import.
 
-A title must still identify the same folder uniquely after refresh. Use a numeric ID to follow a folder through a rename. If a selection disappears or changes, review the new list and try again. An unavailable folder requires a successful refresh.
+```bash
+mro source-add primary --folder "News" --all --yes
+mro source-add primary --folder 2 --expect-title "News" --all --yes
+```
+
+Unattended imports select new conversations from a fresh scan. A known title must still identify the same folder uniquely. Telegram can reuse IDs. If both ID and title are reused, these checks cannot distinguish the replacement. Use interactive selection to review the members when that matters.
+
+Registration retries a missing or unavailable cached folder once through the running service. Ambiguous titles require an ID. Interactive imports recheck empty or fully registered folders and refresh after confirmation. Only confirmed conversations are added. If a numeric folder's title changes after the preview, check the second prompt before proceeding.
 
 Existing labels and disabled sources stay unchanged. Folder changes never add or remove registrations automatically. Repeat the import to pick up new members. Check `mro status` and subscribe consumers separately. Folder import grants no access and starts no backfill.
 

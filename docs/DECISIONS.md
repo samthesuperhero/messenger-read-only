@@ -147,3 +147,7 @@ Operator approved the 0.1.11 plan. Use account-local snapshots and signed peer I
 ## D029 - Folder review fixes F01–F04, 23.12.2026
 
 Keep 0.1.11 and migration 0012. Bind names to IDs across refreshes to prevent accidental registration after title reuse. Select unattended batches after a fresh scan and verify apparent interactive no-ops. Keep the post-confirmation check for interactive changes. Account authorization, policy and rate-limit failures must reach supervision before ticket acknowledgement. Bound each inherited notification lookup to two seconds within the existing eight-second network budget to isolate slow categories. No new dependencies, deployment selections or consumer changes.
+
+## D030 - Folder identity and account isolation in 0.1.12, 23.12.2026
+
+The operator requested F05–F08. An unattended numeric selector needs an independently supplied exact title because a deleted ID can return with a different meaning. Keep case-insensitive unique title selectors and allow explicit confirmation of interactive renames. Reuse of both ID and title is indistinguishable from a membership change. Retry missing or incomplete cache entries once while keeping any known ID binding. Keep temporary transport key loss local to the account, preserve its session and defer history retries. Distinguish local read-policy denial from revoked credentials to prevent unnecessary sign-ins. Retain the selected stack, migration 0012 and consumer wire format.

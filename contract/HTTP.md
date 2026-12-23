@@ -1,6 +1,6 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract for release 0.1.11, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `Document:9007199254741993` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
+**Consumer contract for release 0.1.12, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `Document:9007199254741993` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
 
 Live collection and backfill share subscription scope for eligible one-to-one chats, groups and channels. Existing queued callbacks can still arrive after collection stops. Both delivery endpoints may receive older envelopes while pending work drains. Implement [reconciliation](#reconcile-a-post) before using callbacks to update a current-state view.
 

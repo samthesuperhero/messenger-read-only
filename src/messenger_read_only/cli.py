@@ -53,6 +53,7 @@ def parser() -> argparse.ArgumentParser:
     source.add_argument("--find",help="select by name, @username or message link")
     source.add_argument("--consumer",type=label,help="also grant this consumer access")
     source.add_argument("--folder",help="import once from a folder ID or exact title")
+    source.add_argument("--expect-title",help="required exact title for unattended numeric folder imports")
     source.add_argument("--all",action="store_true",help="select every new source in the folder")
     source.add_argument("--yes",action="store_true",help="confirm --folder --all without prompting")
     for command in ("account-dialogs","source-find","source-refresh","folder-list"):
@@ -204,8 +205,8 @@ def run(args: argparse.Namespace) -> None:
             print(f"{'Enabled' if enabled else 'Disabled'} {source} on {args.account}.")
         elif args.action=="folder-list" or getattr(args,"folder",None) is not None:
             folder_cli.run(db,args)
-        elif args.action=="source-add" and (args.all or args.yes):
-            raise directory.DirectoryError("--all and --yes require --folder.")
+        elif args.action=="source-add" and (args.all or args.yes or args.expect_title is not None):
+            raise directory.DirectoryError("--all, --yes and --expect-title require --folder.")
         elif args.action=="source-find":
             if args.query is None:
                 raise directory.DirectoryError("Supply a query or --folder.")

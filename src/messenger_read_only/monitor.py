@@ -12,7 +12,7 @@ from telethon import events, errors, utils, types
 from .config import Settings, source_id
 from .directory import maintain, refresh
 from .ingestion import Inbox, IngestionError
-from .upstream import ReadClient
+from .upstream import PolicyDenied, ReadClient
 from .events import enqueue
 from .logs import log
 
@@ -151,6 +151,13 @@ class Monitor:
                 self.state(account,"disconnected")
             except IngestionError:
                 self.state(account,"ingestion_failed")
+            except PolicyDenied:
+                self.state(account,"policy_denied")
+                delay = 300
+            except errors.AuthKeyNotFound:
+                # A transport-level missing key may be temporary. Keep the session intact.
+                self.state(account,"auth_key_unavailable")
+                delay = 30
             except (PermissionError, errors.UnauthorizedError, errors.AuthKeyDuplicatedError):
                 self.state(account,"reauthorization_required")
                 delay = 300
@@ -248,7 +255,7 @@ class Monitor:
                 except (errors.ChannelPrivateError,errors.ChatAdminRequiredError,errors.PeerIdInvalidError):
                     with self.db:
                         self.db.execute("UPDATE jobs SET failure='source_unavailable' WHERE id=? AND NOT EXISTS (SELECT 1 FROM disabled_sources x WHERE x.account=jobs.account AND x.source=jobs.source)", (job["id"],))
-                except (ValueError,OSError,errors.RPCError):
+                except (ValueError,OSError,errors.RPCError,errors.AuthKeyNotFound):
                     retry = max(retry,clock.time()+30)
 
         while True:

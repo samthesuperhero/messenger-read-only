@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from telethon import types
+from telethon import errors, types
 
 from messenger_read_only.cli import parser
 from messenger_read_only.db import connect, migrate
@@ -31,6 +31,41 @@ def register(db,source):
             db.execute("INSERT INTO directory VALUES ('a',?,'name','group','[]')",(source,))
         db.execute("INSERT INTO routes VALUES ('c','a',?)",(source,))
     return request_job(db,"c","a",source,2,source)
+
+
+@pytest.mark.asyncio
+async def test_missing_key_preserves_history(tmp_path):
+    """F06. Keep the history task and unfinished page alive after a transport key failure.
+
+    :param tmp_path: Private SQLite directory.
+    """
+    attempted = asyncio.Event()
+
+    def interrupted(*args,**kwargs):
+        """Simulate a connection losing its key before the first page arrives.
+
+        :param args: Native history peer.
+        :param kwargs: Window and page bounds.
+        :raises errors.AuthKeyNotFound: The transport cannot open the page.
+        """
+        attempted.set()
+        raise errors.AuthKeyNotFound()
+
+    with closing(connect(tmp_path/"history.db")) as db:
+        migrate(db)
+        job = register(db,"-10")
+        monitor = Monitor(None,db)
+        monitor.clients["a"] = SimpleNamespace(iter_messages=interrupted)
+        task = asyncio.create_task(monitor.scan_account("a"))
+        try:
+            await asyncio.wait_for(attempted.wait(),2)
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert tuple(db.execute("SELECT scanned,failure,cursor FROM jobs WHERE id=?",(job,)).fetchone())==(0,None,0)
+        finally:
+            task.cancel()
+            result, = await asyncio.gather(task,return_exceptions=True)
+            assert isinstance(result,asyncio.CancelledError)
 
 
 @pytest.mark.parametrize("bad",["0","-0","1_000","001","１２３",str(2**63),str(-(2**63)-1)])

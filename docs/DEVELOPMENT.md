@@ -81,3 +81,7 @@ Review migration 0012 and tests/test_migrations.py before changing the disposabl
 ### Review regressions F01–F04
 
 Run tests/test_folders.py with independent CLI and daemon connections. Check title reuse, duplicate names, missing names and ID-based renames in both modes. Exercise newly arrived members with empty, registered and partial caches. Inject authorization, policy and flood failures at each RPC and verify the unchanged ticket, supervisor state and retry delay. Delay inherited settings between healthy filters to check timeout isolation. Compare the rebuilt wheel against the source and run the full suite from both.
+
+## Review regressions F05–F08 in 0.1.12
+
+Review cli.py, folder_cli.py, directory.py and monitor.py with tests/test_folders.py and tests/test_history.py. Exercise missing and stale title guards, changes at commit time, declined renames, incomplete membership, retry limits and ambiguous names. Verify healthy sibling workers survive key loss at startup and during a folder read, the retry preserves the session, history retains progress and policy denials have a distinct operator state. Run the full suite from source and the installed wheel. Verify the operator workflow on two approved live accounts and test Fedora update and rollback before production.

@@ -117,7 +117,7 @@ def test_membership(account,capsys):
         db.execute("UPDATE accounts SET state='offline'")
     assert invoke("source-find","a","--folder","3")==0
     assert "WARNING" in capsys.readouterr().err
-    assert invoke("source-add","a","--folder","3","--all","--yes")==1
+    assert invoke("source-add","a","--folder","3","--expect-title","Новости 📰","--all","--yes")==1
 
 
 def test_import(account):
@@ -146,8 +146,8 @@ def test_import(account):
         with patch("builtins.input",side_effect=["1,1-3","yes"]):
             assert invoke("source-add","a","--folder","2")==0
         assert db.execute("SELECT count(*) FROM sources").fetchone()[0]==4
-        assert invoke("source-add","a","--folder","2","--all","--yes")==0
-        assert invoke("source-add","a","--folder","3","--all","--yes")==0
+        assert invoke("source-add","a","--folder","2","--expect-title","Новости 📰","--all","--yes")==0
+        assert invoke("source-add","a","--folder","3","--expect-title","Новости 📰","--all","--yes")==0
         assert refresh.call_count==3
     assert db.execute("SELECT count(*) FROM sources").fetchone()[0]==6
     assert db.execute("SELECT label FROM sources WHERE source='7'").fetchone()[0]=="custom"
@@ -242,18 +242,21 @@ def test_folder_identity(account,change,interactive):
         other.title = types.TextWithEntities("TARGET",[])
     selector = "3" if change=="numeric" else "target"
     flags = ["--all"] if interactive else ["--all","--yes"]
+    if not interactive and change=="numeric":
+        flags.extend(["--expect-title","Target"])
     with (patch.object(directory,"request_refresh",side_effect=lambda *_: asyncio.run(directory.refresh(db,"a",client))),
           patch("sys.stdin.isatty",return_value=True),patch("builtins.input",return_value="y")):
         code = invoke("source-add","a","--folder",selector,*flags)
-    assert code==(0 if change=="numeric" else 1)
-    assert db.execute("SELECT count(*) FROM sources").fetchone()[0]==(2 if change=="numeric" else 0)
+    accepted = interactive and change=="numeric"
+    assert code==(0 if accepted else 1)
+    assert db.execute("SELECT count(*) FROM sources").fetchone()[0]==(2 if accepted else 0)
 
 
 @pytest.mark.parametrize("notification",[False,True])
 @pytest.mark.parametrize("failure",[errors.AuthKeyUnregisteredError,errors.AuthKeyDuplicatedError,PolicyDenied,
                                     errors.FloodWaitError,errors.FloodPremiumWaitError])
 def test_supervised_errors(account,notification,failure):
-    """F02. Fatal account errors must escape without publishing or acknowledging the pending ticket.
+    """F02 and F08. Fail the ticket and distinguish local policy denials from authentication failures.
 
     :param account: Published directory and guarded CLI fixture.
     :param notification: Fail the inherited setting read or the initial folder RPC.
@@ -278,7 +281,8 @@ def test_supervised_errors(account,notification,failure):
           pytest.raises(asyncio.CancelledError)):
         asyncio.run(monitor.supervise("a"))
     sleep.assert_awaited_once_with(37 if limited else 300)
-    assert db.execute("SELECT state FROM accounts WHERE id='a'").fetchone()[0]==("rate_limited" if limited else "reauthorization_required")
+    expected = "policy_denied" if failure is PolicyDenied else "rate_limited" if limited else "reauthorization_required"
+    assert db.execute("SELECT state FROM accounts WHERE id='a'").fetchone()[0]==expected
 
 
 @pytest.mark.parametrize("cached",["empty","registered","partial"])
@@ -299,7 +303,7 @@ def test_new_arrivals(account,cached,interactive):
         with db:
             db.execute("INSERT INTO sources VALUES ('a','-7','custom'),('a','-1000000000007','other')")
     peers.append(types.InputPeerUser(8,5))
-    flags = ["--all"] if interactive else ["--all","--yes"]
+    flags = ["--all"] if interactive else ["--all","--yes","--expect-title","Новости 📰"]
     with (patch.object(directory,"request_refresh",side_effect=lambda *_: asyncio.run(directory.refresh(db,"a",client))) as refresh,
           patch("sys.stdin.isatty",return_value=True),patch("builtins.input",return_value="y")):
         assert invoke("source-add","a","--folder","3",*flags)==0
@@ -333,3 +337,146 @@ def test_slow_defaults(account):
     assert invoke("source-find","a","--folder","2")==0
     assert invoke("source-find","a","--folder","4")==1
     assert invoke("source-find","a","--folder","3")==0
+
+
+def test_recycled_id(account,capsys):
+    """F05. Reject a reused ID despite a successful refresh, including subsequent cached retries.
+
+    :param account: Isolated account and CLI.
+    :param capsys: Captured operator diagnostics.
+    """
+    db,client,invoke = account
+    client.rules[2] = types.DialogFilterChatlist(3,types.TextWithEntities("Personal",[]),[],[types.InputPeerUser(8,5)])
+    command = ("source-add","a","--folder","3","--all","--yes")
+    with patch.object(directory,"request_refresh",side_effect=lambda *_: asyncio.run(directory.refresh(db,"a",client))) as refresh:
+        assert invoke(*command)==1
+        assert "--expect-title" in capsys.readouterr().err
+        refresh.assert_not_called()
+        for _ in range(2):
+            assert invoke(*command,"--expect-title","Новости 📰")==1
+        assert not db.execute("SELECT * FROM sources").fetchall()
+        assert invoke(*command,"--expect-title","Personal")==0
+        assert db.execute("SELECT source FROM sources").fetchone()[0]=="8"
+
+
+def test_title_changes_during_commit(account):
+    """F05. Check the unattended title again inside the writer transaction.
+
+    :param account: Published synthetic directory.
+    """
+    db,client,_ = account
+    items = directory.folder_matches(db,"a","3")[2]
+    client.rules[2].title = types.TextWithEntities("Renamed",[])
+    asyncio.run(directory.refresh(db,"a",client))
+    with pytest.raises(directory.DirectoryError):
+        directory.register_folder(db,"a",3,items,refreshed=True,expected_title="Новости 📰")
+    assert not db.execute("SELECT * FROM sources").fetchall()
+
+
+@pytest.mark.parametrize("condition",["absent","unavailable","incomplete","reassigned","ambiguous","persistent"])
+def test_recover_folder_cache(account,condition):
+    """F07. Retry transient cache failures once, preserving known IDs and refusing ambiguity.
+
+    :param account: Temporary database and mock daemon.
+    :param condition: Initial cache state or upstream change during the retry.
+    """
+    db,client,invoke = account
+    target = client.rules[2]
+    title = types.TextWithEntities("Work",[])
+    if condition!="absent":
+        target.title = title
+    if condition=="ambiguous":
+        client.rules[1].title = title
+    if condition in ("incomplete","reassigned"):
+        target.include_peers.append(types.InputPeerEmpty())
+    asyncio.run(directory.refresh(db,"a",client))
+    if condition=="unavailable":
+        with patch.object(Account,"__call__",side_effect=ConnectionError):
+            asyncio.run(directory.refresh(db,"a",client))
+    if condition in ("incomplete","reassigned"):
+        target.include_peers.pop()
+    if condition=="absent":
+        target.title = title
+    if condition=="reassigned":
+        client.rules[1].title,target.title = title,types.TextWithEntities("Other",[])
+    if condition=="persistent":
+        client.rules.remove(target)
+    with patch.object(directory,"request_refresh",side_effect=lambda *_: asyncio.run(directory.refresh(db,"a",client))) as refresh:
+        code = invoke("source-add","a","--folder","Work","--all","--yes")
+    success = condition in ("absent","unavailable","incomplete")
+    assert code==(0 if success else 1)
+    assert refresh.call_count==(0 if condition=="ambiguous" else 1)
+    assert db.execute("SELECT count(*) FROM sources").fetchone()[0]==(2 if success else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_refresh",[False,True])
+async def test_missing_key_isolation(account,during_refresh):
+    """F06. A missing session key cannot take down the other supervised account.
+
+    :param account: Online account pair and synthetic dialogs.
+    :param during_refresh: Raise from the folder transport or directly during connection setup.
+    """
+    db,client,_ = account
+    monitor = Monitor(None,db)
+    healthy = asyncio.Event()
+    started = asyncio.Event()
+
+    async def worker(label):
+        """Hold one worker online while the other loses its authorization key.
+
+        :param label: Local account name.
+        """
+        if label=="b":
+            healthy.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                healthy.clear()
+        await healthy.wait()
+        started.set()
+        if during_refresh:
+            await directory.refresh(db,label,client)
+        raise errors.AuthKeyNotFound()
+
+    with patch.object(monitor,"account",side_effect=worker),patch.object(Account,"__call__",side_effect=errors.AuthKeyNotFound()):
+        task = asyncio.create_task(monitor.run())
+        try:
+            await asyncio.wait_for(started.wait(),2)
+            async with asyncio.timeout(2):
+                while not task.done() and db.execute("SELECT state FROM accounts WHERE id='a'").fetchone()[0]=="online":
+                    await asyncio.sleep(0)
+            assert not task.done() and healthy.is_set()
+            assert db.execute("SELECT state FROM accounts WHERE id='a'").fetchone()[0]=="auth_key_unavailable"
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+
+def test_key_retry_delay(account):
+    """F06. Retry temporary key loss after 30 seconds without replacing the session generation.
+
+    :param account: Two-account test ledger.
+    """
+    db,_,_ = account
+    monitor = Monitor(None,db)
+    with (patch.object(monitor,"account",side_effect=errors.AuthKeyNotFound()),
+          patch("asyncio.sleep",side_effect=asyncio.CancelledError) as sleep,
+          pytest.raises(asyncio.CancelledError)):
+        asyncio.run(monitor.supervise("a"))
+    sleep.assert_awaited_once_with(30)
+    assert tuple(db.execute("SELECT state,session_generation FROM accounts WHERE id='a'").fetchone())==("auth_key_unavailable",None)
+
+
+def test_decline_numeric_rename(account):
+    """F05. A second prompt for a changed title permits cancellation without writes.
+
+    :param account: Cached folder and independently editable upstream result.
+    """
+    db,client,invoke = account
+    client.rules[2].title = types.TextWithEntities("Changed",[])
+    with (patch.object(directory,"request_refresh",side_effect=lambda *_: asyncio.run(directory.refresh(db,"a",client))),
+          patch("sys.stdin.isatty",return_value=True),patch("builtins.input",side_effect=["yes","n"]) as prompt):
+        assert invoke("source-add","a","--folder","3","--all")==1
+        assert prompt.call_count==2
+    assert not db.execute("SELECT * FROM sources").fetchall()

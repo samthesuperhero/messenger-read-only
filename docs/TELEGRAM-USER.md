@@ -61,3 +61,7 @@ The verified daemon reads messages.getDialogFilters alongside unrestricted dialo
 When a peer has no explicit mute override, account.getNotifySettings may read only the user, chat and broadcast defaults, cached per scan. No per-peer notification request, folder mutation or invite acceptance is authorized. The database retains titles and eligible IDs without access hashes, notification settings or raw filter objects. Compare rule combinations, archived chats and unread counts on a live approved account before relying on client parity.
 
 Folder metadata and inherited notification reads share an eight-second network deadline. Each category lookup gets at most two seconds. A failed category stays unavailable for that scan and affects only filters that require its value. Filters using explicit overrides or unrelated rules can still resolve. Session, policy and rate-limit failures propagate to account supervision before publication and leave pending refresh tickets outstanding.
+
+## Account isolation in 0.1.12
+
+A transport AuthKeyNotFound error can be temporary. The supervisor reports auth_key_unavailable and retries after 30 seconds with the same session. Affected backfill pages remain pending. PolicyDenied reports policy_denied and retries after 300 seconds. This local guard failure calls for a configuration or code review. Explicit revoked-session responses still report reauthorization_required. Folder readers propagate these failures to supervision without publishing a new snapshot.

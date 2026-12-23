@@ -45,6 +45,11 @@ def run(db,args):
             raise DirectoryError("Folder import cannot include source operands, --find or --consumer.")
         if args.yes and not args.all:
             raise DirectoryError("--yes requires --folder and --all.")
+        if args.yes and args.folder.strip().isdecimal():
+            if not args.expect_title or not args.expect_title.strip():
+                raise DirectoryError("Numeric --folder with --all --yes requires --expect-title to guard against ID reuse.")
+        elif args.expect_title is not None:
+            raise DirectoryError("--expect-title requires a numeric --folder with --all --yes.")
     with db:
         db.execute("BEGIN")
         try:
@@ -56,15 +61,23 @@ def run(db,args):
         if listing:
             checked,folders = directory.folder_rows(db,account)
         else:
-            checked,folder,items = directory.folder_matches(db,account,args.folder,None if adding else args.query)
+            try:
+                checked,folder,items = directory.folder_matches(db,account,args.folder,None if adding else args.query)
+                expected_id = folder["folder_id"]
+            except directory.FolderUnavailable as exc:
+                if not adding:
+                    raise
+                expected_id = exc.folder_id
+                folder = None
     # Unattended "all" selects from a fresh scan. A cached no-op also needs
     # verification before it can suppress the interactive selection prompt.
-    if adding and (args.yes or not folder["available"]):
+    if adding and (args.yes or folder is None or not folder["available"]):
         directory.request_refresh(db,account)
         with db:
             db.execute("BEGIN")
             directory.online(db,account)
-            checked,folder,items = directory.folder_matches(db,account,args.folder,expected_id=folder["folder_id"])
+            checked,folder,items = directory.folder_matches(db,account,args.folder,expected_id=expected_id,
+                                                           expected_title=args.expect_title)
     print(f"Account {account}   Directory {stamp(checked)} MSK")
     if listing:
         print("ID   TOTAL  REGISTERED  DISABLED  NEW   FOLDER")
@@ -103,6 +116,7 @@ def run(db,args):
             print(f"  {item['source_id']}  {display(item['name'])}")
         if input(f"Register {len(new)} new sources on {account}? [y/N] ").strip().casefold() not in ("y","yes"):
             raise DirectoryError("Cancelled.")
+    title = folder["title"] if args.folder.strip().isdecimal() else None
     added,existing,paused = directory.register_folder(db,account,folder["folder_id"],new,
-                                                      selector_text=args.folder,refreshed=args.yes)
+                                                      selector_text=args.folder,refreshed=args.yes,expected_title=title)
     print(f"Added {added}   Already registered {registered+existing}   Disabled {disabled+paused}")

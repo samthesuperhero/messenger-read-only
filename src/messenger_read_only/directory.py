@@ -14,6 +14,19 @@ class DirectoryError(ValueError):
     """Operator-safe diagnostic containing no raw upstream error or supplied link."""
 
 
+class FolderUnavailable(DirectoryError):
+    """A missing or incomplete cached result that registration may refresh once."""
+
+    def __init__(self,message,folder_id=None):
+        """Preserve the ID even when a rule cannot provide its membership.
+
+        :param message: Safe diagnostic for the CLI.
+        :param folder_id: Known filter ID or None when there is no cached identity.
+        """
+        super().__init__(message)
+        self.folder_id = folder_id
+
+
 def departed(entity):
     """Recognize explicit loss of membership, including replaced basic groups.
 
@@ -344,7 +357,7 @@ def folder_rows(db,account):
     """
     state = db.execute("SELECT checked,folders_ready FROM directory_state WHERE account=?",(account,)).fetchone()
     if not state or not state["folders_ready"]:
-        raise DirectoryError("Folders unavailable. Check account status and run source-refresh.")
+        raise FolderUnavailable("Folders unavailable. Check account status and run source-refresh.")
     rows = db.execute("""SELECT f.*,count(m.source)-count(s.source) AS available,
                           count(s.source)-count(x.source) AS registered,count(x.source) AS disabled
                           FROM directory_folders f LEFT JOIN directory_folder_members m USING(account,folder_id)
@@ -353,7 +366,7 @@ def folder_rows(db,account):
     return state["checked"],rows
 
 
-def folder_matches(db,account,selector_text,query=None,*,expected_id=None):
+def folder_matches(db,account,selector_text,query=None,*,expected_id=None,expected_title=None):
     """Resolve a folder and its members inside the caller's single SQLite snapshot.
 
     :param db: CLI connection with an open transaction.
@@ -361,42 +374,58 @@ def folder_matches(db,account,selector_text,query=None,*,expected_id=None):
     :param selector_text: Decimal folder ID or exact case-insensitive title.
     :param query: Optional existing source search expression.
     :param expected_id: Original folder ID when rechecking the operator's selector after a refresh.
+    :param expected_title: Exact operator-supplied title guard against numeric ID reuse.
     :returns: Directory timestamp, folder summary and candidate dictionaries.
     :raises DirectoryError: Missing, ambiguous or incomplete folder.
     """
     checked,rows = folder_rows(db,account)
     value = selector_text.strip().casefold()
     matches = [row for row in rows if (str(row["folder_id"]) if value.isdecimal() else row["title"].strip().casefold())==value]
-    if not matches or not value:
-        raise DirectoryError("Folder not found. Check folder-list and refresh this account.")
+    if not value:
+        raise DirectoryError("Supply a folder ID or title.")
+    if not matches:
+        raise FolderUnavailable("Folder not found. Check folder-list and refresh this account.")
     if len(matches)>1:
         raise DirectoryError("Ambiguous folder name. Use the folder ID.")
     folder = matches[0]
     if expected_id is not None and folder["folder_id"]!=expected_id:
         raise DirectoryError("Folder title now identifies another folder. Review folder-list and retry.")
+    if expected_title is not None and folder["title"]!=expected_title:
+        raise DirectoryError("Folder title differs from the expected title. Review folder-list before retrying.")
     if folder["resolution_status"]!="ready":
-        raise DirectoryError("Incomplete folder membership. Refresh and retry.")
+        raise FolderUnavailable("Incomplete folder membership. Refresh and retry.",folder["folder_id"])
     return checked,folder,search(db,account,query,folder["folder_id"])
 
 
-def register_folder(db,account,folder_id,selected,*,selector_text=None,refreshed=False):
+def register_folder(db,account,folder_id,selected,*,selector_text=None,refreshed=False,expected_title=None):
     """Revalidate a confirmed batch against fresh daemon data and commit it atomically.
 
     :param db: Idle CLI ledger, unlocked while waiting for the daemon.
     :param account: Verified account label.
-    :param folder_id: Stable ID from the preview, independent of title changes.
+    :param folder_id: Account-local ID from the preview, potentially reusable after deletion.
     :param selected: New candidates from that preview, never expanded on refresh.
     :param selector_text: Original title or ID. Internal ID-only callers can omit this.
     :param refreshed: True only for unattended imports already refreshed before selection.
+    :param expected_title: Numeric selector's preview title. Only an interactive operator may confirm a rename.
     :returns: Number added, already registered and disabled among these candidates.
     :raises DirectoryError: A selected conversation disappeared or changed before commit.
     """
     if not refreshed:
         request_refresh(db,account)
+        if expected_title is not None:
+            with db:
+                db.execute("BEGIN")
+                _,folder,_ = folder_matches(db,account,str(folder_id))
+            if folder["title"]!=expected_title:
+                prompt = f"Folder {folder_id} changed from {display(expected_title)} to {display(folder['title'])}. Confirm these sources? [y/N] "
+                if not sys.stdin.isatty() or input(prompt).strip().casefold() not in ("y","yes"):
+                    raise DirectoryError("Cancelled.")
+                expected_title = folder["title"]
     with db:
         db.execute("BEGIN IMMEDIATE")
         online(db,account)
-        _,_,items = folder_matches(db,account,selector_text if selector_text is not None else str(folder_id),expected_id=folder_id)
+        _,_,items = folder_matches(db,account,selector_text if selector_text is not None else str(folder_id),
+                                   expected_id=folder_id,expected_title=expected_title)
         current = {item["source_id"]:item for item in items}
         inserts = []
         registered = disabled = 0

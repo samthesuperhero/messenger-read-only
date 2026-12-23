@@ -4,7 +4,7 @@ Deploy one systemd service on Fedora Linux 43 x86_64 under the approved release 
 
 The operator froze the D012 Python dependency closure under D021. The active release owns one virtual environment. The runtime, build and test locks fix direct and transitive versions and artifact hashes. Use the full dependency review in [development](DEVELOPMENT.md#dependency-review) before changing a pin or its artifact. Host dependencies use the deployment's exact approved RPM inventory. The production inventory and native compatibility remain unverified in this workspace.
 
-Migration 0012 stores operator-only folder metadata in the existing SQLite ledger. Folder filters and inherited category notification settings use the pinned Telethon 1.46.0 client. The product wheel and its hash in requirements-product.lock advance to 0.1.11. Dependency versions and sources remain unchanged.
+Migration 0012 stores operator-only folder metadata in the existing SQLite ledger. Folder filters and inherited category notification settings use the pinned Telethon 1.46.0 client. The product wheel and its hash in requirements-product.lock advance to 0.1.12. Dependency versions and sources remain unchanged.
 
 ## Approved Python artifacts
 

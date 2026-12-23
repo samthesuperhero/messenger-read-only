@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.11 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.12 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -163,3 +163,11 @@ Take the [protected backup](#upgrade-to-015) before update. Apply the standard u
 Check readiness and /version, then [list and preview a folder](../README.md#import-a-telegram-folder-once) on an approved online account. Compare eligible members against the Telegram client. Offline results carry a timestamp and warning. If folders are unavailable, verify connectivity and retry source-refresh after any rate limit clears. A successful dialog refresh can leave folder reads unavailable. Rerun folder-list to verify. Check source counts and grants before and after a confirmed selection and repeat the import to verify that it adds nothing twice. Treat folder names and CLI output as private.
 
 Title-based imports stop if the name disappears, becomes ambiguous or moves to another ID. Review folder-list before retrying. A numeric ID follows renames. Unattended imports refresh before selection. An interactive import may need two scans if a cached empty or fully registered folder gains members before confirmation. If only some filters are unavailable, retry source-refresh later. Check account status for reauthorization or rate limiting before retrying a failed scan.
+
+## Upgrade to 0.1.12
+
+Take the [protected backup](#upgrade-to-015) and use the standard update procedure. For upgrades from before 0.1.11, review [migration 0012](#upgrade-to-0111). The 0.1.12 update keeps that schema, host inventory, configuration and consumer interface. Verify readiness and /version. Restore the matching previous release and backup on rollback.
+
+Review [unattended imports](../README.md#import-a-telegram-folder-once) before resuming automation. Numeric --folder with --all --yes requires --expect-title with the exact expected title. Review mismatches manually. A lookup by unique name remains available. Check that a deliberate mismatch leaves registrations unchanged. Missing or incomplete cached folders get one refresh attempt during import. Listing and search remain local.
+
+Check mro status for auth_key_unavailable after a transport key failure. The service keeps the session and retries after 30 seconds. Investigate persistent account connectivity and session problems before considering reauthorization. For policy_denied, check the locked client version and denied operation with the maintainer. The supervisor retries after five minutes. Keep the read-only policy intact.
