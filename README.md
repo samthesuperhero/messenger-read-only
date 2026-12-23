@@ -2,6 +2,8 @@
 
 Monitor existing one-to-one Telegram chats with people or bots, and groups and channels your registered user accounts have joined. The service sends new posts, edits and observed deletions to local HTTP consumers.
 
+Live events and history snapshots include [sender details](contract/HTTP.md#sender-attribution) when available. Consumers receive the sender ID, username and visible name. Account-specific contact names can be private, so review recipient access before enabling delivery.
+
 ## 1. Install
 
 Use **Fedora Linux 43 x86_64** with Python 3.14, Git and SELinux disabled. Run these commands in Bash as **root**. If you use sudo, start with `sudo -i`. Keep that shell open for the setup steps.
@@ -24,7 +26,7 @@ Expect `{"status":"ready"}`. On a new installation, **skip to step 3**.
 
 ## 2. Update an existing installation
 
-Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-0113) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
+Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-0114) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
 
 ```bash
 cd ./messenger-read-only

@@ -13,6 +13,29 @@ from messenger_read_only.db import connect, migrate
 class MigrationTests(unittest.TestCase):
     """Use fixture databases only and verify durability through new connections."""
 
+    def test_sender_upgrade(self) -> None:
+        """Retry failed sender DDL with pending v12 input and verify atomic cleanup."""
+        with tempfile.TemporaryDirectory() as tmp, closing(connect(Path(tmp)/"state.db")) as db:
+            root = Path(tmp)
+            package = Path(__file__).parents[1]/"src/messenger_read_only"
+            for number in range(1,13):
+                name = f"{number:04d}.sql"
+                (root/name).write_bytes((package/name).read_bytes())
+            migrate(db,root)
+            with db:
+                db.execute("INSERT INTO accounts(id,identity) VALUES ('a',42)")
+                db.execute("INSERT INTO inbox VALUES ('a',0,?)",(b"pending",))
+            (root/"0013.sql").write_bytes((package/"0013.sql").read_bytes()+b"\nBROKEN SQL;")
+            with self.assertRaises(sqlite3.Error):
+                migrate(db,root)
+            migrate(db)
+            migrate(db)
+            self.assertEqual(tuple(db.execute("SELECT payload,sender_id FROM inbox LEFT JOIN inbox_senders USING(account,position)").fetchone()),(b"pending",None))
+            with db:
+                db.execute("INSERT INTO inbox_senders VALUES ('a',0,'42',NULL,'Me')")
+                db.execute("DELETE FROM inbox")
+            self.assertFalse(db.execute("SELECT * FROM inbox_senders").fetchall())
+
     def test_folder_upgrade(self) -> None:
         """Retry failed v12 DDL without losing paused registrations, tickets or directory entries."""
         with tempfile.TemporaryDirectory() as tmp, closing(connect(Path(tmp)/"state.db")) as db:

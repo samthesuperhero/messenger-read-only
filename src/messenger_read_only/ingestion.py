@@ -6,6 +6,7 @@ from telethon import types, utils
 from telethon.extensions.binaryreader import BinaryReader
 
 from .logs import log
+from .senders import resolve
 
 
 class IngestionError(Exception):
@@ -92,19 +93,28 @@ class Inbox:
         return bool(peer and self.db.execute("SELECT 1 FROM active_sources WHERE account=? AND source=?",
                                             (self.account,str(utils.get_peer_id(peer)))).fetchone())
 
-    def stage(self, updates) -> bool:
+    def stage(self, updates, users=(), chats=(), owner=None) -> bool:
         """Commit the complete relevant batch before handing any item to a handler.
 
         :param updates: Pinned client's ordered native updates.
+        :param users: Account-visible users accompanying this batch.
+        :param chats: Group and channel entities from the same batch.
+        :param owner: Verified self profile for compact outgoing messages.
         :returns: Whether a batch was written for dispatch.
         :raises IngestionError: A failed stage must never advance the account checkpoint.
         """
         try:
             selected = [item for item in updates if self.relevant(item)]
             if selected:
+                peers = {utils.get_peer_id(e):e for e in (*users,*chats) if isinstance(e,(types.User,types.Chat,types.Channel))}
                 with self.db:
                     self.db.executemany("INSERT INTO inbox VALUES (?,?,?)",
                                         ((self.account,i,bytes(item)) for i,item in enumerate(selected)))
+                    for i,item in enumerate(selected):
+                        message = item if isinstance(item,(types.UpdateShortMessage,types.UpdateShortChatMessage)) else getattr(item,"message",None)
+                        sender = resolve(self.db,self.account,message,peers=peers,owner=owner)
+                        if sender:
+                            self.db.execute("INSERT INTO inbox_senders VALUES (?,?,?,?,?)",(self.account,i,*sender))
             return bool(selected)
         except Exception as exc:
             self.failed = True
@@ -121,11 +131,12 @@ class Inbox:
         try:
             # Both first delivery and replay decode the same bytes. Native optional
             # flags must have identical defaults when deriving the event ID.
-            rows = self.db.execute("SELECT payload FROM inbox WHERE account=? ORDER BY position",(self.account,)).fetchall()
+            rows = self.db.execute("SELECT payload,sender_id,sender_username,sender_display_name FROM inbox LEFT JOIN inbox_senders USING(account,position) WHERE account=? ORDER BY position",(self.account,)).fetchall()
             for row in rows:
                 with BinaryReader(row[0]) as reader:
                     update = reader.tgread_object()
                 update._entities = {}
+                update._mro_sender = row[1:] if row[1] is not None else None
                 await client._dispatch_update(update)
                 if self.failed:
                     raise IngestionError("handler did not commit")

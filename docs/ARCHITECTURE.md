@@ -67,3 +67,7 @@ The CLI overlays the selected consumer's account-scoped routes on eligible folde
 If folder metadata retrieval fails, replacing directory rows clears cached memberships by cascade. Keep prior folder headers marked unavailable solely to check known IDs during recovery. A successful list replaces the headers, including when empty. Render joined emoji intact and reject ambiguous displayed names before selecting by title.
 
 The CLI rejects repeated recipient, folder and expected-title options during parsing. Unattended grants bind both the numeric ID and the operator-supplied exact title across attempts. A registration-only import may follow a unique name. NFC case folding handles canonical title variants. Terminal display keys and keys excluding invisible formatting and variation selectors only detect ambiguity. They cannot positively identify a folder. Exact title guards always use the original string.
+
+## Sender metadata in 0.1.14
+
+The monitor captures the marked sender key and nullable names for each relevant native message. Migration 0013 links inbox_senders to inbox by account and position. Writes share the staging transaction and rows expire on batch deletion. Legacy batches and snapshots resolve locally when enqueued. Only the three sender fields enter the envelope. They leave native payload hashing, routing, acknowledgments and stored retries unchanged.

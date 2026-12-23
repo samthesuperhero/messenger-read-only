@@ -1,12 +1,13 @@
-# Message consumer handover 0.1.13
+# Message consumer handover 0.1.14
 
-This revision adds authenticated source visibility. Callback envelope 0.1 is unchanged.
+Envelope 0.1 adds optional sender identity and display fields. Older stored callbacks remain valid.
 
 Copy this entire `contract/` folder into the consumer project. It contains the HTTP integration contract, schemas and synthetic fixtures for implementing real-time updates and historical backfill. The consumer can use its existing language, framework, database and configuration conventions.
 
 ## Prompt for the consumer's coding agent
 
 ```text
+Read sender_id, sender_username and sender_display_name from the event root. Accept missing and null fields. Escape display text and keep attribution separate from post identity.
 Filter all UI and XLSX output by the current GET /v1/sources pairs. Preserve hidden data and test disable and re-enable with existing messages. Read the copied contract/ directory, starting with contract/README.md and contract/HTTP.md. Implement the messaging integration in this repository using its existing architecture.
 
 Add authenticated live and backfill POST handlers that share durable deduplication and current-state reconciliation. Use both account and signed source IDs to fetch source details on demand. Add a client for submitting and tracking backfills, and for downloading attachments when the application needs their bytes. Reuse successfully stored attachment bytes by exact attachment ID across accounts. Keep each post association. Support text, captions, attachment metadata, service actions and unfamiliar payloads.

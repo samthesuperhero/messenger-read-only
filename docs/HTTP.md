@@ -21,3 +21,7 @@ Use [GET /v1/sources](../contract/HTTP.md#list-visible-sources) for consumer UI 
 ## Temporary session key loss in 0.1.13
 
 Source details return HTTP 503 with source_temporarily_unavailable when the upstream session key is temporarily unavailable. Before streaming an attachment, try any other currently authorized copies after key loss. If none can serve it, return HTTP 503 with attachment_temporarily_unavailable. Both use the existing JSON error envelope. Ungranted references remain opaque. See the [consumer HTTP contract](../contract/HTTP.md).
+
+## Sender fields in 0.1.14
+
+Live and historical callback bodies now carry [sender attribution](../contract/HTTP.md#sender-attribution) in envelope 0.1. Older deliveries retain their original bodies. No new endpoint or credentials are needed.

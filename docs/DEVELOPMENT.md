@@ -97,3 +97,7 @@ Run tests/test_folders.py for successive unattended attempts, rejected duplicate
 ### Mongolian variation selector coverage
 
 Run tests/test_folders.py with -k mongolian to exercise U+180B, U+180C, U+180D and U+180F separately. Both ambiguous spellings must fail before prompting or granting access. For the numeric ID, verify that only the exact original title passes the guard.
+
+## Sender regression checks for 0.1.14
+
+Exercise tests/test_migrations.py for v12 retry and pending input, tests/test_recovery.py for native dispatch, history and replay, tests/test_read_only.py for client isolation and tests/test_reconciliation.py for legacy event keys. Validate current and previous fixtures against both schema revisions. Check partial sender groups, non-string IDs and populated deletion actors fail validation. Compare installed SQL and Python files against source.

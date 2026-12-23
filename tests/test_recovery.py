@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import json
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
@@ -17,7 +18,8 @@ from messenger_read_only.cli import login, report
 from messenger_read_only.config import Policy, Settings
 from messenger_read_only.db import connect, migrate
 from messenger_read_only.events import request_job
-from messenger_read_only.ingestion import IngestionError
+from messenger_read_only.ingestion import Inbox, IngestionError
+from messenger_read_only.senders import resolve
 from messenger_read_only.monitor import Monitor
 from messenger_read_only.upstream import ProvisioningClient, ReadClient
 
@@ -107,7 +109,7 @@ async def online(monitor, *, replies=None, requests=None, dialog_pts=None, priva
         if type(request) is rpc.InvokeWithLayerRequest:
             return None
         if type(request) is rpc.users.GetUsersRequest:
-            return [types.User(id=42,access_hash=100,bot=False,is_self=True)]
+            return [types.User(id=42,access_hash=100,bot=False,is_self=True,first_name='Owner')]
         if type(request) is rpc.messages.GetDialogFiltersRequest:
             return types.messages.DialogFilters([types.DialogFilter(2,types.TextWithEntities("Groups",[]),[],[],[],groups=True,exclude_muted=True)])
         if type(request) is rpc.account.GetNotifySettingsRequest:
@@ -123,7 +125,7 @@ async def online(monitor, *, replies=None, requests=None, dialog_pts=None, priva
                 dialogs[1].pts = dialog_pts[0]
             people = []
             if private_history is not None:
-                people = [types.User(7,first_name="Person",access_hash=107),
+                people = [types.User(7,first_name="Person",username="person7",access_hash=107),
                           types.User(8,first_name="Bot",bot=True,access_hash=108),
                           types.User(9,first_name="Unsubscribed",access_hash=109)]
                 dialogs.extend(types.Dialog(types.PeerUser(user.id),1,0,0,0,0,0,0,types.PeerNotifySettings(),folder_id=1)
@@ -196,12 +198,58 @@ async def test_private_dialog_live_and_backfill(deployment):
             json_extract(body,'$.post_id') FROM deliveries ORDER BY rowid""")] == [
             ("7","post.created","11"),("7","post.created","12"),("8","post.created","13"),
             ("8","post.edited","13"),("7","post.deleted","12")]
+        assert [tuple(row) for row in db.execute("""SELECT json_extract(body,'$.sender_id'),json_extract(body,'$.sender_username'),
+            json_extract(body,'$.sender_display_name') FROM deliveries ORDER BY rowid""")] == [
+            ("7","person7","Person"),("42",None,"Owner"),("8",None,"Bot"),("8",None,"Bot"),(None,None,None)]
         for peer in ("7","8"):
             job = request_job(db,"c","a",peer,1,"history-"+peer)
             await deployment.scan(db.execute("SELECT * FROM jobs WHERE id=?",(job,)).fetchone())
             assert tuple(db.execute("""SELECT json_extract(body,'$.source_id'),json_extract(body,'$.kind')
                                       FROM deliveries WHERE job=?""",(job,)).fetchone()) == (peer,"post.snapshot")
+            body = json.loads(db.execute("SELECT body FROM deliveries WHERE job=?",(job,)).fetchone()[0])
+            assert (body["sender_id"],body["sender_display_name"]) == (peer,"Person" if peer=="7" else "Bot")
         assert not db.execute("SELECT 1 FROM posts WHERE source='9'").fetchone()
+
+
+@pytest.mark.asyncio
+async def test_sender_replay(deployment):
+    """Replay a group post and service action with colliding peer numbers after restart.
+
+    :param deployment: Temporary monitored group with no directory entry for either actor.
+    """
+    db = deployment.db
+    user = types.User(7,first_name="Ada",last_name="Li",username="ada_li",phone="secret",access_hash=1234)
+    channel = types.Channel(7,"News",types.ChatPhotoEmpty(),state(1).date,broadcast=True,
+                            usernames=[types.Username("old"),types.Username("news7",active=True)])
+    message = types.Message(id=11,peer_id=types.PeerChat(10),from_id=types.PeerUser(7),date=state(11).date,message="hi")
+    service = types.MessageService(id=12,peer_id=types.PeerChat(10),from_id=types.PeerChannel(7),date=state(12).date,action=types.MessageActionPinMessage())
+    updates = [types.UpdateNewMessage(message,11,1),types.UpdateNewMessage(service,12,1)]
+    assert Inbox(db,"a").stage(updates,[user],[channel])
+    assert db.execute("SELECT count(*) FROM inbox_senders").fetchone()[0]==2
+    async with online(deployment):
+        rows = [json.loads(row[0]) for row in db.execute("SELECT body FROM deliveries ORDER BY rowid")]
+        assert [(e["sender_id"],e["sender_username"],e["sender_display_name"]) for e in rows]==[
+            ("7","ada_li","Ada Li"),("-1000000000007","news7","News")]
+        assert "secret" not in json.dumps(rows) and "access_hash" not in json.dumps(rows)
+        assert not db.execute("SELECT * FROM inbox_senders").fetchall()
+
+
+def test_sender_boundaries(deployment):
+    """Keep unknown actors anonymous and use only matching account and peer data.
+
+    :param deployment: Isolated directory and account identity.
+    """
+    db = deployment.db
+    with db:
+        db.execute("INSERT INTO accounts(id,identity) VALUES ('b',44)")
+        db.execute("INSERT INTO directory VALUES ('b','7','Other','private','[]')")
+    assert resolve(db,"a",post(1)) is None
+    assert resolve(db,"a",types.UpdateShortChatMessage(11,7,10,"hi",11,1,state(11).date))==("7",None,None)
+    assert resolve(db,"a",types.Message(id=1,peer_id=types.PeerUser(7),out=True))==("42",None,None)
+    broadcast = types.Message(id=2,peer_id=types.PeerChannel(7),post=True,post_author="Signature")
+    assert resolve(db,"a",broadcast)==("-1000000000007",None,None)
+    broadcast._sender = types.Channel(7,"Feed",types.ChatPhotoEmpty(),state(1).date)
+    assert resolve(db,"a",broadcast)==("-1000000000007",None,"Feed")
 
 
 @pytest.mark.asyncio
@@ -372,12 +420,14 @@ async def test_stage_failure_then_recover(deployment):
         assert client._message_box.session_state()[0]["pts"] == 10
         service = types.MessageService(id=12,peer_id=types.PeerChat(10),date=state(12).date,action=types.MessageActionPinMessage())
         ignored = types.Message(id=13,peer_id=types.PeerUser(99),date=state(13).date,message="unmonitored")
-        replies.append(types.updates.Difference([post(11),service,ignored],[],[],[],[],state(13)))
+        recovered = types.Message(id=11,peer_id=types.PeerChat(10),from_id=types.PeerUser(77),date=state(11).date,message="post")
+        replies.append(types.updates.Difference([recovered,service,ignored],[],[],[],[types.User(77,first_name="Writer")],state(13)))
         await client._handle_auto_reconnect()
         async with asyncio.timeout(2):
             while replies:
                 await asyncio.sleep(0)
         assert [r[0] for r in db.execute("SELECT post FROM posts ORDER BY post")] == [11,12]
+        assert db.execute("SELECT json_extract(body,'$.sender_display_name') FROM deliveries ORDER BY rowid").fetchone()[0]=="Writer"
 
 
 @pytest.mark.asyncio

@@ -163,3 +163,7 @@ The operator requested all four review fixes in 0.1.13. Bind unattended grants t
 ## D033 - Mongolian variation selectors in 0.1.13, 23.12.2026
 
 Include U+180B, U+180C, U+180D and U+180F in the F11 ambiguity check. These nonspacing marks fall outside the two variation selector ranges previously handled. Omit them only when testing for collisions. Preserve original spelling for display, storage and exact numeric folder guards.
+
+## D034 - Sender attribution in 0.1.14, 23.12.2026
+
+Expose sender_id, sender_username and sender_display_name as an additive group on envelope 0.1 so consumers can display attribution without parsing native payloads. Use the signed peer key to distinguish publishing identities from people. Keep names out of event IDs because they can change. Use only data already visible to the registered account. Capture the three fields transactionally with live input because serialized updates lose their associated peer objects. Avoid a permanent participant directory or extra network reads.

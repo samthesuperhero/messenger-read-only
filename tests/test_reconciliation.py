@@ -28,6 +28,8 @@ CONTRACT = ROOT/"contract"
 reconcile = runpy.run_path(str(ROOT/"examples/reconcile.py"))["reconcile"]
 # Freeze the 0.1.3 reader's fields so a change to the current schema cannot hide a break.
 LEGACY = {"version","event_id","kind","account_id","source_id","post_id","observed_at","job_id","payload","attachments"}
+# Sender fields arrive together independently of the older observation metadata.
+SENDERS = {"sender_id","sender_username","sender_display_name"}
 ADDITIONS = {"source_sequence","delivery_mode","message_created_at","message_edited_at"}
 
 
@@ -154,7 +156,7 @@ def test_wire_and_projection(ledger):
     assert [e["source_sequence"] for e in events] == list(range(1,8))
     assert [e["source_sequence"] for e in bodies(ledger,"two")] == [1,2,3,6]
     for e in events:
-        assert LEGACY | ADDITIONS <= e.keys()
+        assert LEGACY | ADDITIONS | SENDERS <= e.keys()
         assert e["delivery_mode"] == ("backfill" if e["kind"]=="post.snapshot" else "live")
         assert e["message_created_at"] == (None if e["kind"]=="post.deleted" else "31.12.2026 23:59:58")
         assert e["message_edited_at"] == (e["payload"] or {}).get("edit_date")
@@ -187,8 +189,8 @@ def test_definition_bundle():
     assert topology["version"] == (ROOT/"VERSION").read_text().strip()
     assert sample["version"] == topology["envelope_version"] == schema["properties"]["version"]["const"]
     assert set(schema["required"]) == LEGACY
-    assert set(schema["dependentRequired"]) == ADDITIONS
-    assert set(sample) == LEGACY | ADDITIONS
+    assert set(schema["dependentRequired"]) == ADDITIONS | SENDERS
+    assert set(sample) == LEGACY | ADDITIONS | SENDERS
     lookup = {event["event_id"]:event for event in cases["events"]}
     for case in cases["scenarios"]:
         current = None

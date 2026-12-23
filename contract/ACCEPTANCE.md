@@ -2,6 +2,10 @@
 
 Use a local stand-in for the aggregator and synthetic credentials. Exercise the same request handlers and durable storage path the consumer will use in production. Follow the exact envelope, status codes and comparison tuple in [HTTP.md](HTTP.md).
 
+## Sender fields
+
+Use [message examples](message-examples.json) to test a named person, a publishing identity without a username and an unknown sender. Repeat with only the ID populated and with all three keys omitted for legacy callbacks. Ensure an edit with new names leaves post identity unchanged. Verify a deletion cannot overwrite stored attribution with nulls. Escape labels in UI and exported data.
+
 ## Live and backfill callbacks
 
 1. Send valid creations, edits and deletions to the live POST route. Send a snapshot to the backfill route. Reject missing or incorrect callback credentials and valid events sent to the wrong route. Verify rejected requests leave storage untouched.

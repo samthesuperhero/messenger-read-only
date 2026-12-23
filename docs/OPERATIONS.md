@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.13 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.14 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -171,6 +171,10 @@ Take the [protected backup](#upgrade-to-015) and use the standard update procedu
 Review [unattended imports](../README.md#import-a-telegram-folder-once) before resuming automation. Numeric --folder with --all --yes requires --expect-title with the exact expected title. Review mismatches manually. A lookup by unique name remains available. Check that a deliberate mismatch leaves registrations unchanged. Missing or incomplete cached folders get one refresh attempt during import. Listing and search remain local.
 
 Check mro status for auth_key_unavailable after a transport key failure. The service keeps the session and retries after 30 seconds. Investigate persistent account connectivity and session problems before considering reauthorization. For policy_denied, check the locked client version and denied operation with the maintainer. The supervisor retries after five minutes. Keep the read-only policy intact.
+
+## Upgrade to 0.1.14
+
+Take the [protected backup](#upgrade-to-015) before updating. Migration 0013 adds temporary sender fields for pending updates in the existing database. Queued callbacks retain their original bodies. Restore the matching backup and prior release on downgrade. Check readiness and /version, then compare a permitted group post and historical snapshot with the account view. Verify sender fields reach only subscribed consumers. Review access to contact labels before rollout.
 
 ## Upgrade to 0.1.13
 

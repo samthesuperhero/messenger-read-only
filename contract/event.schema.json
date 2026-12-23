@@ -10,6 +10,9 @@
     }
   },
   "dependentRequired": {
+    "sender_id": ["sender_username", "sender_display_name"],
+    "sender_username": ["sender_id"],
+    "sender_display_name": ["sender_id"],
     "source_sequence": ["message_created_at", "message_edited_at", "delivery_mode"],
     "message_created_at": ["source_sequence"],
     "message_edited_at": ["source_sequence"],
@@ -49,6 +52,9 @@
     "source_id": {
       "type": "string"
     },
+    "sender_id": {"type": ["string", "null"], "pattern": "^-?[1-9][0-9]*$"},
+    "sender_username": {"type": ["string", "null"], "minLength": 1, "pattern": "^[^@]"},
+    "sender_display_name": {"type": ["string", "null"], "minLength": 1},
     "post_id": {
       "type": "string"
     },
@@ -122,6 +128,10 @@
   },
   "allOf": [
     {
+      "if": {"properties": {"sender_id": {"type": "null"}}},
+      "then": {"properties": {"sender_username": {"type": "null"}, "sender_display_name": {"type": "null"}}}
+    },
+    {
       "if": {
         "properties": {
           "kind": {
@@ -156,6 +166,7 @@
       },
       "then": {
         "properties": {
+          "sender_id": {"type": "null"},
           "message_created_at": {"type": "null"},
           "message_edited_at": {"type": "null"},
           "payload": {

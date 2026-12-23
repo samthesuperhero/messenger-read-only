@@ -52,7 +52,8 @@ class Monitor:
             source = str(event.chat_id)
             if self.member(account,source):
                 with self.db:
-                    enqueue(self.db, account, source, event.id, kind, event.message)
+                    enqueue(self.db, account, source, event.id, kind, event.message,
+                            sender=getattr(getattr(event,"original_update",None),"_mro_sender",None),owner=getattr(client,"sender_self",None))
 
         async def created(event) -> None:
             """Persist a new post and its matching consumer deliveries.
@@ -71,7 +72,8 @@ class Monitor:
                 source = str(utils.get_peer_id(message.peer_id))
                 if self.member(account,source):
                     with self.db:
-                        enqueue(self.db,account,source,message.id,"post.created",message)
+                        enqueue(self.db,account,source,message.id,"post.created",message,
+                                sender=getattr(update,"_mro_sender",None),owner=getattr(client,"sender_self",None))
 
         async def edited(event) -> None:
             """Persist the current representation of an edited post.
@@ -220,7 +222,7 @@ class Monitor:
                     break
                 with self.db:
                     if message.date.timestamp() < job["upper"]:
-                        enqueue(self.db,job["account"],job["source"],message.id,"post.snapshot",message,job["id"],job["consumer"])
+                        enqueue(self.db,job["account"],job["source"],message.id,"post.snapshot",message,job["id"],job["consumer"],owner=getattr(client,"sender_self",None))
                     self.db.execute("UPDATE jobs SET cursor=? WHERE id=?", (message.id,job["id"]))
                 count += 1
         if count < 64 and self.member(job["account"],job["source"]):

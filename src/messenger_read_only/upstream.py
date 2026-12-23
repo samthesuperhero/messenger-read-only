@@ -18,6 +18,7 @@ from telethon.tl.alltlobjects import LAYER
 
 from .config import Settings, secret
 from .directory import revoke
+from .senders import profile
 from .ingestion import Inbox
 from .logs import log
 
@@ -182,6 +183,8 @@ class ReadClient(TelegramClient):
         # Only a verified daemon client may dispatch events or request file routing.
         self._monitor = monitor
         self._verified = False
+        # Only the verified monitor needs the account's own sender fields.
+        self.sender_self = None
         # The monitor binds the inbox after verifying the registered human identity.
         self.inbox: Inbox | None = None
         self._batch_pending = False
@@ -418,7 +421,7 @@ class ReadClient(TelegramClient):
             updates = [item for item in updates if id(item) not in originals] + self._difference_updates
             self._difference_updates = ()
         revoke(self.inbox.db,self.inbox.account,chats,updates,self.expected)
-        staged = self.inbox.stage(updates)
+        staged = self.inbox.stage(updates,users,chats,self.sender_self)
         await super()._preprocess_updates([],users,chats)
         if staged:
             await self.inbox.dispatch(self)
@@ -513,7 +516,10 @@ class ReadClient(TelegramClient):
         """
         if self.expected is None:
             raise PermissionError("unregistered session")
-        identity = human(await self.get_me(),self.expected)
+        me = await self.get_me()
+        identity = human(me,self.expected)
+        if self._monitor and isinstance(me,types.User):
+            self.sender_self = profile(me)
         self._verified = True
         return identity
 

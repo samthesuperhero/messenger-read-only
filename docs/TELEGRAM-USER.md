@@ -71,3 +71,7 @@ A transport AuthKeyNotFound error can be temporary. The supervisor reports auth_
 Subscription and combined registration use the existing verified daemon directory and local routes. No additional upstream permissions are needed. When a folder list cannot be read, the last known names and IDs remain private and unavailable for selection until refresh succeeds. Use numeric IDs and fixed exact titles for unattended grants. Review interactive selections when both identifiers could have been reused.
 
 Unattended folder grants require a fixed numeric folder ID and an exact expected title for every attempt. The CLI rejects ambiguous title selectors even when invisible formatting differs. A temporary missing session key during a consumer read follows the existing retryable HTTP response contract.
+
+## Message senders in 0.1.14
+
+Use the message sender and matching batch or history entity. Compact outgoing updates use the verified user. Incoming direct messages and broadcast posts can use their implicit peer. If the entity is missing, check the verified self profile or same-account dialog directory by signed ID. A group participant outside the directory may have only an ID. Do not infer an individual from post_author, forwarded credits or an administrator posting as a channel. No additional RPCs are issued.

@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime
 
 from .config import Policy, stamp
+from .senders import Sender, resolve
 
 
 class JobLimit(ValueError):
@@ -65,7 +66,7 @@ def observation(db: sqlite3.Connection, account: str, source: str, event: str, c
     return sequence,now
 
 
-def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: str, message=None, job: str | None = None, consumer: str | None = None) -> None:
+def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: str, message=None, job: str | None = None, consumer: str | None = None, *, sender: Sender | None = None, owner: Sender | None = None) -> None:
     """Record an enabled observation under a writer lock, skipping disabled sources.
 
     Start a transaction if necessary. The caller owns commit or rollback.
@@ -78,6 +79,8 @@ def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: 
     :param message: Native message or None for deletion.
     :param job: Backfill job ID or None for live.
     :param consumer: Destination restricted to this consumer for a backfill.
+    :param sender: Actor captured with a live update, if available.
+    :param owner: Verified account profile for history or legacy replay.
     :raises ValueError: Inconsistent event type, message or delivery scope.
     """
     if kind not in ("post.created","post.edited","post.deleted","post.snapshot") or (message is None) != (kind=="post.deleted"):
@@ -107,7 +110,10 @@ def enqueue(db: sqlite3.Connection, account: str, source: str, post: int, kind: 
     if position is None:
         return
     sequence,observed = position
-    body = dict(version="0.1", event_id=event, kind=kind, account_id=account, source_id=source,
+    actor = (sender or resolve(db,account,message,owner=owner)) if message is not None else None
+    sender_id,username,display = actor or (None,None,None)
+    body = dict(sender_id=sender_id, sender_username=username, sender_display_name=display,
+                version="0.1", event_id=event, kind=kind, account_id=account, source_id=source,
                 post_id=str(post), observed_at=stamp(observed), job_id=job, payload=payload, attachments=files,
                 source_sequence=sequence, delivery_mode="backfill" if job is not None else "live",
                 message_created_at=payload.get("date") if payload else None,

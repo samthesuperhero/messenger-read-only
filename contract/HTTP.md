@@ -1,6 +1,6 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract for release 0.1.13, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `Document:9007199254741993` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
+**Consumer contract for release 0.1.14, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `Document:9007199254741993` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
 
 Live collection and backfill share subscription scope for eligible one-to-one chats, groups and channels. Existing queued callbacks can still arrive after collection stops. Both delivery endpoints may receive older envelopes while pending work drains. Implement [reconciliation](#reconcile-a-post) before using callbacks to update a current-state view.
 
@@ -71,6 +71,9 @@ Implement two HTTP POST handlers at the configured URLs. Start both handlers bef
   "kind": "post.deleted",
   "account_id": "a1",
   "source_id": "s1",
+  "sender_id": null,
+  "sender_username": null,
+  "sender_display_name": null,
   "post_id": "101",
   "observed_at": "12.12.2026 14:34:00",
   "source_sequence": 184731,
@@ -89,6 +92,9 @@ Implement two HTTP POST handlers at the configured URLs. Start both handlers bef
 | event_id | Deduplication key stable across retries of this delivery. |
 | kind | Change or snapshot type from the list above. |
 | account_id, source_id, post_id | Together identify the post in the monitored account's view. Store all three. |
+| sender_id | Signed decimal string identifying the sending person or publishing identity in the account view. Preserve the sign and use with account_id. Null when unknown. |
+| sender_username | Public handle without the leading @, or null. |
+| sender_display_name | Visible name or publishing title, or null. May contain a private contact label. |
 | observed_at | When the aggregator observed the change or snapshot. All formatted timestamps use Europe/Moscow and DD.MM.YYYY HH:mm:ss in 24-hour time. |
 | source_sequence | Positive signed 64-bit JSON integer. Compare numerically only within one account and source. Use lossless integer parsing. |
 | message_created_at | Original post creation time from payload.date or null if unavailable. |
@@ -97,6 +103,12 @@ Implement two HTTP POST handlers at the configured URLs. Start both handlers bef
 | job_id | Backfill job ID for snapshots. Null for live changes. |
 | payload | Message data object for creations, edits and snapshots. Preserve unfamiliar fields and nested type discriminators. A deletion carries its post identity and a null payload. |
 | attachments | Array of downloadable file descriptors. Empty for deletions and posts without downloadable files. The same descriptor shape applies to live changes and historical snapshots. |
+
+## Sender attribution
+
+New events carry all three sender fields. Accept older deliveries with the entire group absent. A known ID can have either or both names missing. Unknown senders and deletions carry three nulls. Preserve any existing attribution on deletion.
+
+The sender may differ from the source, including in outgoing private messages. A post published as a channel can identify only that channel. Ignore forwarded credits and free-text signatures for identity. Names may change and can reflect cached account data even for historical posts. They do not affect event identity or revision ordering. Treat them as private, untrusted display text. Escape them before rendering and never authorize by name.
 
 ## Observation sequence and compatibility
 
