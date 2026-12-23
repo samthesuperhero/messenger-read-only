@@ -16,7 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .config import Settings, callback, label, secret, source_id, stamp
-from . import directory
+from . import directory, folder_cli
 from .db import connect, migrate
 from .events import job_status, request_job
 from .maintenance import failures, resolve, storage
@@ -46,17 +46,21 @@ def parser() -> argparse.ArgumentParser:
         action.add_argument("account",type=label)
         action.add_argument("selector",help="signed source ID or exact registered display label")
         action.add_argument("--label",action="store_true",help="interpret even a numeric selector as a label")
-    source = subs.add_parser("source-add",help="monitor an existing private chat, group or channel")
+    source = subs.add_parser("source-add",allow_abbrev=False,help="monitor an existing conversation or import a folder once")
     source.add_argument("account",type=label)
     source.add_argument("source",nargs="?",type=source_id,help="signed ID from account-dialogs")
     source.add_argument("name",nargs="?",help="operator display name")
     source.add_argument("--find",help="select by name, @username or message link")
     source.add_argument("--consumer",type=label,help="also grant this consumer access")
-    for command in ("account-dialogs","source-find","source-refresh"):
+    source.add_argument("--folder",help="import once from a folder ID or exact title")
+    source.add_argument("--all",action="store_true",help="select every new source in the folder")
+    source.add_argument("--yes",action="store_true",help="confirm --folder --all without prompting")
+    for command in ("account-dialogs","source-find","source-refresh","folder-list"):
         action = subs.add_parser(command,help="read or refresh one account's membership directory")
         action.add_argument("account",type=label)
         if command=="source-find":
-            action.add_argument("query",help="name, @username or message link")
+            action.add_argument("query",nargs="?",help="name, @username or message link")
+            action.add_argument("--folder",help="restrict to a folder ID or exact title")
     dest = subs.add_parser("consumer-set",help="create or rotate a consumer registration")
     dest.add_argument("consumer",type=label)
     for name in ("live","history"):
@@ -198,7 +202,13 @@ def run(args: argparse.Namespace) -> None:
             enabled = args.action=="source-enable"
             source = directory.set_enabled(db,args.account,args.selector,enabled,args.label)
             print(f"{'Enabled' if enabled else 'Disabled'} {source} on {args.account}.")
+        elif args.action=="folder-list" or getattr(args,"folder",None) is not None:
+            folder_cli.run(db,args)
+        elif args.action=="source-add" and (args.all or args.yes):
+            raise directory.DirectoryError("--all and --yes require --folder.")
         elif args.action=="source-find":
+            if args.query is None:
+                raise directory.DirectoryError("Supply a query or --folder.")
             directory.choose(db,args.account,args.query,False)
         elif args.action=="source-refresh":
             directory.request_refresh(db,args.account)

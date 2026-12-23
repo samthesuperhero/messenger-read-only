@@ -33,7 +33,7 @@ READS = frozenset({
     rpc.users.GetUsersRequest, rpc.channels.GetChannelsRequest, rpc.messages.GetChatsRequest,
     rpc.updates.GetStateRequest, rpc.updates.GetDifferenceRequest, rpc.updates.GetChannelDifferenceRequest,
     rpc.users.GetFullUserRequest, rpc.messages.GetFullChatRequest, rpc.channels.GetFullChannelRequest,
-    rpc.messages.GetDialogsRequest, rpc.messages.GetHistoryRequest,
+    rpc.messages.GetDialogsRequest, rpc.messages.GetDialogFiltersRequest, rpc.messages.GetHistoryRequest,
     rpc.messages.GetMessagesRequest, rpc.channels.GetMessagesRequest, rpc.upload.GetFileRequest,
 })
 # Only the library's connection and update-suppression wrappers may contain a nested call.
@@ -238,6 +238,10 @@ class ReadClient(TelegramClient):
                 break
             request = request.query
         if type(request) in READS:
+            return
+        # Folder mute inheritance needs only these three account-wide defaults.
+        if type(request) is rpc.account.GetNotifySettingsRequest and type(request.peer) in (
+                types.InputNotifyUsers,types.InputNotifyChats,types.InputNotifyBroadcasts):
             return
         if type(request) is rpc.auth.ExportAuthorizationRequest and self._exports.get(asyncio.current_task()) is request:
             return

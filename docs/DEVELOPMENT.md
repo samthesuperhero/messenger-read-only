@@ -73,3 +73,11 @@ Keep the typed identity in events.py aligned with cold fetch validation in monit
 ## Source switches in 0.1.10
 
 Review migration 0011, directory resolution, CLI status, event admission, history scheduling and HTTP dispatch together. Run tests/test_migrations.py, tests/test_operator.py and tests/test_service.py for rollback, selector and loopback coverage. Consumer rendering and spreadsheet generation require separate integration tests in the consuming application.
+
+## Folder discovery in 0.1.11
+
+Review migration 0012 and tests/test_migrations.py before changing the disposable folder cache. Exercise folders.py, directory.py, folder_cli.py, cli.py and upstream.py with tests/test_folders.py and the guarded client in tests/test_recovery.py. Check account isolation, dynamic categories, muted mentions, shared folders, incomplete scans, stale previews, disabled registrations, rollback and idempotence. Verify both source and installed wheel. On approved accounts compare mixed filters with the official client, change folder membership during confirmation and verify unread counters, grants and existing labels remain intact. Verify update, retry and backup restoration on disposable Fedora 43.
+
+### Review regressions F01–F04
+
+Run tests/test_folders.py with independent CLI and daemon connections. Check title reuse, duplicate names, missing names and ID-based renames in both modes. Exercise newly arrived members with empty, registered and partial caches. Inject authorization, policy and flood failures at each RPC and verify the unchanged ticket, supervisor state and retry delay. Delay inherited settings between healthy filters to check timeout isolation. Compare the rebuilt wheel against the source and run the full suite from both.

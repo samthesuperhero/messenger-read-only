@@ -24,7 +24,7 @@ Expect `{"status":"ready"}`. On a new installation, **skip to step 3**.
 
 ## 2. Update an existing installation
 
-Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-017) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
+Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-0111) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
 
 ```bash
 cd ./messenger-read-only
@@ -104,6 +104,35 @@ read -rp 'Group or channel ID: ' source_id
 read -rp 'Display name: ' source_name
 mro source-add primary "$source_id" "$source_name"
 ```
+
+### Import a Telegram folder once
+
+Use the account label from step 3. Replace `2` with the ID shown by `folder-list`, or use an exact folder title such as `News`. Titles ignore case. Use IDs for duplicate or numeric names. The directory includes your existing custom and shared folders.
+
+```bash
+mro source-refresh primary
+mro folder-list primary
+mro source-find primary --folder 2
+mro source-find primary "Москва" --folder "News"
+```
+
+To **choose conversations**, run the following command. Enter row numbers such as `1,3,5-8` or `all`. Check the names and signed IDs and confirm with `y`. Press Enter to cancel.
+
+```bash
+mro source-add primary --folder 2
+```
+
+To **add every new conversation** in the preview, use the following command and confirm once.
+
+```bash
+mro source-add primary --folder 2 --all
+```
+
+For unattended import, use `mro source-add primary --folder 2 --all --yes`. This skips the prompt and selects all new conversations from a fresh scan. Interactive imports recheck apparently empty or fully registered folders before reporting that there is nothing to add. After confirmation, the service refreshes again and adds only the confirmed conversations.
+
+A title must still identify the same folder uniquely after refresh. Use a numeric ID to follow a folder through a rename. If a selection disappears or changes, review the new list and try again. An unavailable folder requires a successful refresh.
+
+Existing labels and disabled sources stay unchanged. Folder changes never add or remove registrations automatically. Repeat the import to pick up new members. Check `mro status` and subscribe consumers separately. Folder import grants no access and starts no backfill.
 
 ### Pause or resume a registered source
 

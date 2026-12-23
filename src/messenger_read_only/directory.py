@@ -59,16 +59,19 @@ def revoke(db,account,chats,updates,identity):
 async def refresh(db,account,client):
     """Replace one complete directory without holding a transaction during network I/O.
 
-    :param db: Daemon ledger. A failed scan leaves the prior snapshot intact.
+    :param db: Daemon ledger. A failed dialog scan preserves the prior snapshot.
+        Optional folder read failures publish eligible dialogs with folder discovery unavailable.
     :param account: Label verified by the caller before discovery.
     :param client: Existing guarded account connection, including archived dialogs.
     :returns: False if a departure invalidated this scan.
     """
     from telethon import types, utils
+    from .folders import snapshot
     with db:
         db.execute("INSERT OR IGNORE INTO directory_state(account) VALUES (?)",(account,))
         ticket,revoked = db.execute("SELECT requested,revoked FROM directory_state WHERE account=?",(account,)).fetchone()
     rows = {}
+    dialogs = {}
     async with asyncio.timeout(120):
         async for dialog in client.iter_dialogs(folder=None):
             entity = dialog.entity
@@ -91,13 +94,19 @@ async def refresh(db,account,client):
             names = [entity.username] if getattr(entity,"username",None) else []
             names.extend(u.username for u in getattr(entity,"usernames",None) or () if u.active and u.username not in names)
             rows[source] = (account,source,title,kind,json.dumps(names))
+            dialogs[source] = (kind,entity,getattr(dialog,"dialog",None))
+    filters = await snapshot(client,account,dialogs)
     with db:
-        changed = db.execute("UPDATE directory_state SET completed=?,checked=? WHERE account=? AND revoked=?",
-                             (ticket,time.time(),account,revoked))
+        changed = db.execute("UPDATE directory_state SET completed=?,checked=?,generation=generation+1,folders_ready=? WHERE account=? AND revoked=?",
+                             (ticket,time.time(),filters is not None,account,revoked))
         if not changed.rowcount:
             return False
+        db.execute("DELETE FROM directory_folders WHERE account=?",(account,))
         db.execute("DELETE FROM directory WHERE account=?",(account,))
         db.executemany("INSERT INTO directory VALUES (?,?,?,?,?)",rows.values())
+        if filters is not None:
+            db.executemany("INSERT INTO directory_folders VALUES (?,?,?,?,?,?)",filters[0])
+            db.executemany("INSERT INTO directory_folder_members VALUES (?,?,?,?)",filters[1])
     return True
 
 
@@ -145,7 +154,8 @@ def request_refresh(db,account):
         ticket = db.execute("UPDATE directory_state SET requested=requested+1 WHERE account=? RETURNING requested",(account,)).fetchone()
         if not ticket:
             raise DirectoryError("Directory unavailable. Check account status.")
-    deadline = time.monotonic()+130
+    # Allow 120 seconds for dialogs, eight for optional folders and scheduling overhead.
+    deadline = time.monotonic()+138
     while time.monotonic()<deadline:
         online(db,account)
         if db.execute("SELECT 1 FROM directory_state WHERE account=? AND completed>=?",(account,ticket[0])).fetchone():
@@ -185,12 +195,13 @@ def selector(query):
     return "title",value
 
 
-def search(db,account,query):
+def search(db,account,query,folder_id=None):
     """Find eligible entries locally without searching other identities.
 
     :param db: CLI ledger containing the last complete snapshot.
     :param account: Required registered label.
     :param query: Search expression or None for all eligible dialogs.
+    :param folder_id: Optional resolved local filter ID. Include registration status for folder previews.
     :returns: Stable numbered candidates with signed IDs and monitoring flags.
     """
     mode,value = selector(query)
@@ -198,13 +209,18 @@ def search(db,account,query):
     if not state or not state[0]:
         raise DirectoryError("Directory not ready. Check account status and run source-refresh.")
     matches = []
-    for row in db.execute("""SELECT d.*,s.source IS NOT NULL AS monitored FROM directory d
-                             LEFT JOIN enabled_sources s USING(account,source) WHERE d.account=? ORDER BY title,source""",(account,)):
+    for row in db.execute("""SELECT d.*,s.source IS NOT NULL AS monitored,r.source IS NOT NULL AS registered FROM directory d
+                             LEFT JOIN enabled_sources s USING(account,source)
+                             LEFT JOIN sources r USING(account,source)
+                             LEFT JOIN directory_folder_members m ON m.account=d.account AND m.source=d.source AND m.folder_id=?
+                             WHERE d.account=? AND (? IS NULL OR m.source IS NOT NULL) ORDER BY m.position,d.title,d.source""",(folder_id,account,folder_id)):
         names = json.loads(row["usernames"])
         if (mode=="source" and value==row["source"] or
             mode=="title" and value in row["title"].casefold() or
             mode!="source" and value in [name.casefold() for name in names]):
             matches.append(dict(source_id=row["source"],name=row["title"],kind=row["kind"],usernames=names,monitored=bool(row["monitored"])))
+            if folder_id is not None:
+                matches[-1]["status"] = "REGISTERED" if row["monitored"] else "DISABLED" if row["registered"] else "NEW"
     return matches
 
 
@@ -316,3 +332,84 @@ def set_enabled(db, account: str, selector: str, enabled: bool, by_label: bool =
         else:
             db.execute("INSERT OR IGNORE INTO disabled_sources(account,source) VALUES (?,?)",(account,source))
         return source
+
+
+def folder_rows(db,account):
+    """Read account folders and disjoint counts inside the caller's snapshot.
+
+    :param db: CLI connection with a read or write transaction.
+    :param account: Selected account label.
+    :returns: Directory timestamp and ordered folder summaries.
+    :raises DirectoryError: No valid folder scan exists.
+    """
+    state = db.execute("SELECT checked,folders_ready FROM directory_state WHERE account=?",(account,)).fetchone()
+    if not state or not state["folders_ready"]:
+        raise DirectoryError("Folders unavailable. Check account status and run source-refresh.")
+    rows = db.execute("""SELECT f.*,count(m.source)-count(s.source) AS available,
+                          count(s.source)-count(x.source) AS registered,count(x.source) AS disabled
+                          FROM directory_folders f LEFT JOIN directory_folder_members m USING(account,folder_id)
+                          LEFT JOIN sources s USING(account,source) LEFT JOIN disabled_sources x USING(account,source)
+                          WHERE f.account=? GROUP BY f.account,f.folder_id ORDER BY f.position""",(account,)).fetchall()
+    return state["checked"],rows
+
+
+def folder_matches(db,account,selector_text,query=None,*,expected_id=None):
+    """Resolve a folder and its members inside the caller's single SQLite snapshot.
+
+    :param db: CLI connection with an open transaction.
+    :param account: Selected account label.
+    :param selector_text: Decimal folder ID or exact case-insensitive title.
+    :param query: Optional existing source search expression.
+    :param expected_id: Original folder ID when rechecking the operator's selector after a refresh.
+    :returns: Directory timestamp, folder summary and candidate dictionaries.
+    :raises DirectoryError: Missing, ambiguous or incomplete folder.
+    """
+    checked,rows = folder_rows(db,account)
+    value = selector_text.strip().casefold()
+    matches = [row for row in rows if (str(row["folder_id"]) if value.isdecimal() else row["title"].strip().casefold())==value]
+    if not matches or not value:
+        raise DirectoryError("Folder not found. Check folder-list and refresh this account.")
+    if len(matches)>1:
+        raise DirectoryError("Ambiguous folder name. Use the folder ID.")
+    folder = matches[0]
+    if expected_id is not None and folder["folder_id"]!=expected_id:
+        raise DirectoryError("Folder title now identifies another folder. Review folder-list and retry.")
+    if folder["resolution_status"]!="ready":
+        raise DirectoryError("Incomplete folder membership. Refresh and retry.")
+    return checked,folder,search(db,account,query,folder["folder_id"])
+
+
+def register_folder(db,account,folder_id,selected,*,selector_text=None,refreshed=False):
+    """Revalidate a confirmed batch against fresh daemon data and commit it atomically.
+
+    :param db: Idle CLI ledger, unlocked while waiting for the daemon.
+    :param account: Verified account label.
+    :param folder_id: Stable ID from the preview, independent of title changes.
+    :param selected: New candidates from that preview, never expanded on refresh.
+    :param selector_text: Original title or ID. Internal ID-only callers can omit this.
+    :param refreshed: True only for unattended imports already refreshed before selection.
+    :returns: Number added, already registered and disabled among these candidates.
+    :raises DirectoryError: A selected conversation disappeared or changed before commit.
+    """
+    if not refreshed:
+        request_refresh(db,account)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        online(db,account)
+        _,_,items = folder_matches(db,account,selector_text if selector_text is not None else str(folder_id),expected_id=folder_id)
+        current = {item["source_id"]:item for item in items}
+        inserts = []
+        registered = disabled = 0
+        for item in selected:
+            source = item["source_id"]
+            fresh = current.get(source)
+            if not fresh or any(fresh[key]!=item[key] for key in ("name","kind","usernames")):
+                raise DirectoryError("Folder membership or conversation details changed. Review and confirm again.")
+            if fresh["status"]=="NEW":
+                inserts.append((account,source,item["name"]))
+            elif fresh["status"]=="DISABLED":
+                disabled += 1
+            else:
+                registered += 1
+        db.executemany("INSERT INTO sources VALUES (?,?,?)",inserts)
+    return len(inserts),registered,disabled

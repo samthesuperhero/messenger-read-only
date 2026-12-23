@@ -139,3 +139,11 @@ Accepted for 0.1.9 per operator request. Supersede the public scoped reference i
 ## D027 - Reversible source visibility, 23.12.2026
 
 Use account-scoped signed IDs and exact registered labels to avoid affecting another account. Numeric selectors prefer IDs with an explicit label override. Reject ambiguity. Keep pause markers separate from membership, grants and messages so discovery cannot undo a pause. A consumer-scoped enabled list supports filtering historical rows without deleting them. The operator must identify the external UI and XLSX checkout for integration. No dependency or deployment selection changes.
+
+## D028 - One-time folder registration, 23.12.2026
+
+Operator approved the 0.1.11 plan. Use account-local snapshots and signed peer IDs so overlapping folders, shared lists and duplicated names cannot cross account boundaries. Register selected or all previewed new members once. Automatic synchronization could silently expand monitoring or discard intentional registrations. Preserve explicit pauses, labels and grants. Require affirmative confirmation or explicit --all --yes. Keep notification reads scoped to inherited category defaults. Incomplete resolution blocks the affected import. Use the existing Telethon and SQLite stack without dependency changes.
+
+## D029 - Folder review fixes F01–F04, 23.12.2026
+
+Keep 0.1.11 and migration 0012. Bind names to IDs across refreshes to prevent accidental registration after title reuse. Select unattended batches after a fresh scan and verify apparent interactive no-ops. Keep the post-confirmation check for interactive changes. Account authorization, policy and rate-limit failures must reach supervision before ticket acknowledgement. Bound each inherited notification lookup to two seconds within the existing eight-second network budget to isolate slow categories. No new dependencies, deployment selections or consumer changes.

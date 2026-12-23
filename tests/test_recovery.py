@@ -108,6 +108,11 @@ async def online(monitor, *, replies=None, requests=None, dialog_pts=None, priva
             return None
         if type(request) is rpc.users.GetUsersRequest:
             return [types.User(id=42,access_hash=100,bot=False,is_self=True)]
+        if type(request) is rpc.messages.GetDialogFiltersRequest:
+            return types.messages.DialogFilters([types.DialogFilter(2,types.TextWithEntities("Groups",[]),[],[],[],groups=True,exclude_muted=True)])
+        if type(request) is rpc.account.GetNotifySettingsRequest:
+            assert type(request.peer) is types.InputNotifyChats
+            return types.PeerNotifySettings()
         if type(request) is rpc.messages.GetDialogsRequest:
             assert request.folder_id is None
             chat = types.Chat(10,"archive",types.ChatPhotoEmpty(),3,state(1).date,1)
@@ -176,6 +181,7 @@ async def test_private_dialog_live_and_backfill(deployment):
     missed = types.Message(id=11,peer_id=types.PeerUser(7),date=past,message="recovered")
     first = [types.updates.Difference([missed],[],[],[],[],state(11))]
     async with online(deployment,replies=first,private_history=private_history) as (client,_):
+        assert [row[0] for row in db.execute("SELECT source FROM directory_folder_members")]==["-10"]
         # A channel in the dialog list shares raw ID 7 with the private peer.
         assert type(await client.get_input_entity(-1000000000007)) is types.InputPeerChannel
         for number,peer,out in ((12,7,True),(13,8,False),(14,9,False)):

@@ -13,6 +13,31 @@ from messenger_read_only.db import connect, migrate
 class MigrationTests(unittest.TestCase):
     """Use fixture databases only and verify durability through new connections."""
 
+    def test_folder_upgrade(self) -> None:
+        """Retry failed v12 DDL without losing paused registrations, tickets or directory entries."""
+        with tempfile.TemporaryDirectory() as tmp, closing(connect(Path(tmp)/"state.db")) as db:
+            root = Path(tmp)
+            package = Path(__file__).parents[1]/"src/messenger_read_only"
+            for number in range(1,12):
+                name = f"{number:04d}.sql"
+                (root/name).write_bytes((package/name).read_bytes())
+            migrate(db,root)
+            with db:
+                db.execute("INSERT INTO accounts(id,identity) VALUES ('a',42)")
+                db.execute("INSERT INTO directory_state VALUES ('a',2,1,0,100)")
+                db.execute("INSERT INTO directory VALUES ('a','4','person','private','[]')")
+                db.execute("INSERT INTO sources VALUES ('a','4','custom')")
+                db.execute("INSERT INTO disabled_sources VALUES ('a','4')")
+            (root/"0012.sql").write_bytes((package/"0012.sql").read_bytes()+b"\nBROKEN SQL;")
+            with self.assertRaises(sqlite3.Error):
+                migrate(db,root)
+            self.assertEqual(len(db.execute("SELECT * FROM directory_state").fetchone()),5)
+            migrate(db)
+            migrate(db)
+            self.assertEqual(tuple(db.execute("SELECT * FROM directory_state").fetchone()),("a",2,1,0,100,0,0))
+            self.assertEqual(db.execute("SELECT label FROM sources JOIN disabled_sources USING(account,source) JOIN directory USING(account,source)").fetchone()[0],"custom")
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
     def test_disable_upgrade(self) -> None:
         """Roll back interrupted view replacement, retry and retain the pause across restarts."""
         with tempfile.TemporaryDirectory() as tmp, closing(connect(Path(tmp)/"state.db")) as db:

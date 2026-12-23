@@ -53,3 +53,11 @@ If a monitored channel difference reports private or invalid access, the service
 ## Profile reads in 0.1.8
 
 The client additionally permits users.GetFullUser, messages.GetFullChat and channels.GetFullChannel for on-demand details. Use the exact account session for private and channel peers and the raw chat number for basic groups. Full replies can include other users, private contacts and invite data. Project only the requested entity and selected metadata. Never forward the native result. Account visibility and server limits apply.
+
+## Folder discovery in 0.1.11
+
+The verified daemon reads messages.getDialogFilters alongside unrestricted dialog enumeration. It ignores the default tab. Custom and existing shared lists use marked peer IDs and preserve pins first. Explicit exclusions win, then explicit inclusions, then regular category rules for bots, contacts, other users, groups and broadcasts. Remaining entries follow dialog scan order. Archive exclusion uses folder ID 1. Unread tests use message counts, unread marks and mentions. An unarchived mention can bypass mute exclusion. Only server-visible state is available. Transient client UI state and changes between reads may affect comparisons.
+
+When a peer has no explicit mute override, account.getNotifySettings may read only the user, chat and broadcast defaults, cached per scan. No per-peer notification request, folder mutation or invite acceptance is authorized. The database retains titles and eligible IDs without access hashes, notification settings or raw filter objects. Compare rule combinations, archived chats and unread counts on a live approved account before relying on client parity.
+
+Folder metadata and inherited notification reads share an eight-second network deadline. Each category lookup gets at most two seconds. A failed category stays unavailable for that scan and affects only filters that require its value. Filters using explicit overrides or unrelated rules can still resolve. Session, policy and rate-limit failures propagate to account supervision before publication and leave pending refresh tickets outstanding.

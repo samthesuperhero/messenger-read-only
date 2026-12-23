@@ -151,10 +151,10 @@ class Monitor:
                 self.state(account,"disconnected")
             except IngestionError:
                 self.state(account,"ingestion_failed")
-            except (PermissionError, errors.UnauthorizedError):
+            except (PermissionError, errors.UnauthorizedError, errors.AuthKeyDuplicatedError):
                 self.state(account,"reauthorization_required")
                 delay = 300
-            except errors.FloodWaitError as exc:
+            except (errors.FloodWaitError,errors.FloodPremiumWaitError) as exc:
                 delay = max(1,exc.seconds)
                 self.state(account,"rate_limited")
             except (ValueError, OSError, errors.RPCError, sqlite3.Error):
