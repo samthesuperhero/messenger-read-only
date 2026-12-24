@@ -29,3 +29,7 @@ Live and historical callback bodies now carry [sender attribution](../contract/H
 ## Troubleshooting source details
 
 The consumer still receives HTTP 503 with code `source_temporarily_unavailable` for missing or replaced clients and temporary upstream failures. Operators can [trace the lookup in the service journal](OPERATIONS.md#diagnose-source-lookups). Consumers need no changes.
+
+## Profile retry timing in 0.1.16
+
+See the [source lookup contract](../contract/HTTP.md#look-up-source-details). Authorized requests triggering or encountering an account cooldown return 503 with Retry-After in whole seconds. A queue timeout also includes a retry delay. Other temporary failures may omit the header. No error code or JSON schema changes.

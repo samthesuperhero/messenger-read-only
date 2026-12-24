@@ -75,3 +75,7 @@ Unattended folder grants require a fixed numeric folder ID and an exact expected
 ## Message senders in 0.1.14
 
 Use the message sender and matching batch or history entity. Compact outgoing updates use the verified user. Incoming direct messages and broadcast posts can use their implicit peer. If the entity is missing, check the verified self profile or same-account dialog directory by signed ID. A group participant outside the directory may have only an ID. Do not infer an individual from post_author, forwarded credits or an administrator posting as a channel. No additional RPCs are issued.
+
+## Profile reads in 0.1.16
+
+Full profile lookups share an account lock. Both FloodWaitError and FloodPremiumWaitError pause subsequent profile reads for the indicated seconds, with a one-second minimum. Replacing the live client does not clear this account pause. Directory scans, history, live updates and downloads retain their existing policies. See [profile cooldowns](OPERATIONS.md#profile-cooldowns).

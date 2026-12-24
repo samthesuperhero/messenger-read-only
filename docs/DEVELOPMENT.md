@@ -105,3 +105,7 @@ Exercise tests/test_migrations.py for v12 retry and pending input, tests/test_re
 ## Service logging regression checks
 
 Run tests/test_read_only.py with -k "service_logging or source_profile". Check legacy defaults, override validation, task isolation, all profile 503 branches, flood delay and redaction. Verify the additive INI merge preserves DEBUG on reruns. On disposable Fedora follow the [journal procedure](OPERATIONS.md#diagnose-source-lookups), check startup and callback events and restore INFO. Use only approved accounts and keep journal identifiers private.
+
+## Profile admission regression checks
+
+Exercise migration 0014 rollback and repeat migration with tests/test_migrations.py. Run the profile cases in tests/test_service.py and tests/test_read_only.py for pacing, shared and independent accounts, denial, restart recovery, idle expiry, both wait types and unchanged profile results. On disposable Fedora verify restart and rollback from a protected backup. Observe natural limits on approved accounts without deliberately exhausting quota.

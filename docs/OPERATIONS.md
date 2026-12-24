@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.15 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.16 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -172,13 +172,31 @@ Review [unattended imports](../README.md#import-a-telegram-folder-once) before r
 
 Check mro status for auth_key_unavailable after a transport key failure. The service keeps the session and retries after 30 seconds. Investigate persistent account connectivity and session problems before considering reauthorization. For policy_denied, check the locked client version and denied operation with the maintainer. The supervisor retries after five minutes. Keep the read-only policy intact.
 
+## Upgrade to 0.1.16
+
+Take the [protected backup](#upgrade-to-015) and run the standard updater. Migration 0014 adds profile cooldown deadlines to the existing ledger. Check readiness and /version. No settings or unit changes are required. For rollback restore the previous release together with its matching database and session backup. Honor any outstanding wait before resuming profile traffic on an older release.
+
+## Profile cooldowns
+
+Each account runs one profile lookup at a time, with at least one second between starts. At this pace 87 successful lookups on one account take at least 86 seconds. This does not guarantee a particular upstream quota. The 15-second request budget includes waiting in line. Avoid submitting a large batch concurrently.
+
+Follow transitions as root, even at INFO.
+
+```bash
+journalctl -u messenger-read-only.service -o cat -f --grep=profile_cooldown
+```
+
+`profile_cooldown_started` includes the account and mandatory `retry_after_seconds`. Authorized profile lookups during the wait return 503 with the remaining `Retry-After` seconds without contacting the provider. Restart restores unexpired deadlines and logs `profile_cooldown_restored`. The service logs `profile_cooldown_expired` even when idle, or at startup if the deadline passed while stopped. Consumers must retry deferred lookups. Other accounts and unrelated operations continue.
+
+Check SQLite storage and permissions for `profile_cooldown_save_failed` or `profile_cooldown_cleanup_failed`. A failed save leaves the running process protected but a restart can lose that wait. Keep the host clock synchronized for restart recovery.
+
 ## Upgrade to 0.1.15
 
 Take the [protected backup](#upgrade-to-015) and run the standard updater. Review the [sender changes](#upgrade-to-0114) if upgrading from before 0.1.14. From 0.1.14 the updater adds missing logging defaults and preserves explicit values. No database, credential or unit changes are required. Check readiness, /version and the journal's ready event. Restore the previous release and matching backup on rollback.
 
 ## Diagnose source lookups
 
-Run as root on Fedora 43 with 0.1.15 installed. Edit `/etc/messenger-read-only/config.ini` and change the existing level under `[logging]`. Add the section once if missing.
+Run as root on Fedora 43 with 0.1.16 installed. Edit `/etc/messenger-read-only/config.ini` and change the existing level under `[logging]`. Add the section once if missing.
 
 ```ini
 [logging]
@@ -201,6 +219,8 @@ Confirm the latest `ready` record has `"log_level": "DEBUG"`. Wait for the accou
 | `client_changed` | The client disconnected or was replaced during the read. Retry once the account is online. |
 | `TimeoutError` | Check connectivity and `elapsed_ms`. The service limits a profile lookup to 15 seconds. |
 | `FloodWaitError` or `FloodPremiumWaitError` | Wait at least `retry_after_seconds` before retrying. |
+| `profile_cooldown` | An earlier profile read triggered the account pause. Honor the remaining delay. |
+| `profile_queue_timeout` | The request timed out before upstream admission. Reduce parallel requests and honor the retry delay. |
 | `IncompleteProfile` | The upstream peer had only minimal metadata. Check account access and retry later. |
 | Other exception class | Inspect the account state and numeric `errno` when present. A class alone may require further investigation. |
 

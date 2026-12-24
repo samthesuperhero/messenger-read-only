@@ -1,6 +1,6 @@
 # Messaging aggregator HTTP contract
 
-**Consumer contract for release 0.1.15, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `Document:9007199254741993` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
+**Consumer contract for release 0.1.16, envelope version 0.1.** Paths and field names in the examples are literal. IDs such as `a1`, `s1`, `j1`, and `Document:9007199254741993` are synthetic and stand for the corresponding account, source, accepted job and attachment IDs. Copy real IDs exactly. URL-encode a job ID as a single path segment when building its status URL.
 
 Live collection and backfill share subscription scope for eligible one-to-one chats, groups and channels. Existing queued callbacks can still arrive after collection stops. Both delivery endpoints may receive older envelopes while pending work drains. Implement [reconciliation](#reconcile-a-post) before using callbacks to update a current-state view.
 
@@ -41,6 +41,8 @@ HTTP 200 returns one JSON object matching the [response schema](source.schema.js
 Expect the fields for the returned kind. Ignore unknown additions. Nullable values depend on account visibility and source settings. Null means no value was supplied and differs from zero, false or an empty list. Reaction policy can be null, `{"mode":"none"}`, `{"mode":"all","allow_custom":true}` (boolean custom support), or `{"mode":"some","choices":[{"emoji":"👍"},{"custom_id":"9007199254740993"},{"paid":true}]}`. Custom IDs are strings. Treat profile text and commands as untrusted data.
 
 HTTP 400 (`invalid_request`) indicates malformed IDs, 401 (`invalid_credentials`) requires credential correction, and 404 (`not_found`) covers unknown, inactive or ungranted sources. An offline account, timeout or temporary upstream failure returns 503 (`source_temporarily_unavailable`). Storage failures return 503 (`storage_unavailable`). Retry 503 with backoff. A failed lookup does not imply deletion of past posts.
+
+Profile requests share one queue per account across sources and consumers. Starts are at least one second apart. Queueing counts toward the 15-second lookup budget. A mandatory pause returns the same 503 error with a `Retry-After` header on the triggering response and subsequent authorized profile requests for that account. The value is a positive integer in seconds, rounded up. Queue timeouts also supply a retry delay. When present, wait at least that long before requesting any profile for that account. Other accounts can continue. Without the header use normal backoff.
 
 ## Request history
 

@@ -4,7 +4,7 @@ Deploy one systemd service on Fedora Linux 43 x86_64 under the approved release 
 
 The operator froze the D012 Python dependency closure under D021. The active release owns one virtual environment. The runtime, build and test locks fix direct and transitive versions and artifact hashes. Use the full dependency review in [development](DEVELOPMENT.md#dependency-review) before changing a pin or its artifact. Host dependencies use the deployment's exact approved RPM inventory. The production inventory and native compatibility remain unverified in this workspace.
 
-Migration 0012 stores operator-only folder metadata in the existing SQLite ledger. Folder filters and inherited category notification settings use the pinned Telethon 1.46.0 client. Migration 0013 adds transient inbox_senders rows to the existing SQLite ledger. Sender projection uses existing client objects and standard library code. The product wheel and its hash in requirements-product.lock advance to 0.1.15. Dependency versions and sources remain unchanged.
+Migration 0012 stores operator-only folder metadata in the existing SQLite ledger. Folder filters and inherited category notification settings use the pinned Telethon 1.46.0 client. Migration 0013 adds transient inbox_senders rows to the existing SQLite ledger. Sender projection uses existing client objects and standard library code. The product wheel and its hash in requirements-product.lock advance to 0.1.16. Dependency versions and sources remain unchanged.
 
 ## Approved Python artifacts
 
@@ -41,3 +41,5 @@ The kit selects a shared asyncio HTTP framework and a full account protocol clie
 | propcache | 0.5.4 | Apache-2.0 | Accelerated property cache | cc07876cfb079b6f6f36d21ce75784ad6c2c6b563eeac0ed26c2fa2669b85df9 | [wheel](https://files.pythonhosted.org/packages/96/d3/e97cd6f5de2176bd90ed4076c7a9b5e09d0f0b9687d00a576507988bb62c/propcache-0.5.4-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl) |
 | pyasn1 | 0.6.5 | BSD-2-Clause | Pure-Python implementation of ASN.1 types and DER/BER/CER codecs (X.208) | 4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587 | [wheel](https://files.pythonhosted.org/packages/19/1f/3eefd5c84c35cae44549ce1c7f7e58f7945b34f5a6bce07a135438522073/pyasn1-0.6.5-py3-none-any.whl) |
 | Pygments | 2.21.0 | BSD-2-Clause | Pygments is a syntax highlighting package written in Python. | 2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9 | [wheel](https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl) |
+
+Migration 0014 adds profile_cooldowns to the existing SQLite ledger. Profile pacing and expiry use standard library asyncio timers without new dependencies.

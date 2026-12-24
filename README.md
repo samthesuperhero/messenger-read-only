@@ -26,7 +26,7 @@ Expect `{"status":"ready"}`. On a new installation, **skip to step 3**.
 
 ## 2. Update an existing installation
 
-Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-0115) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
+Start in the parent directory of the original checkout. Skip `cd` if you are already inside the repository. Keep it clean and [back up state and sessions](docs/OPERATIONS.md#upgrade-to-0116) first. The updater fetches the latest revision itself and briefly stops the old service during an upgrade.
 
 ```bash
 cd ./messenger-read-only
@@ -233,6 +233,8 @@ mro backfill reader primary "$source_id" 7 --key "initial-week-primary-$source_i
 ## Operation and reference
 
 For `source_temporarily_unavailable`, [enable DEBUG on Fedora](docs/OPERATIONS.md#diagnose-source-lookups) and repeat the lookup. The service defaults to INFO. Installer `--verbose` affects only the installer.
+
+Version 0.1.16 spaces profile reads at least one second apart per account. During a mandatory pause, authorized lookups receive HTTP 503 with `Retry-After` in seconds. [Cooldown transitions](docs/OPERATIONS.md#profile-cooldowns) appear at INFO.
 
 Attachments download on first access and expire after 60 idle days by default. The installer verifies bundled wheels for offline installation. Run `./install --dry-run --verbose` from the repository root to check prerequisites before installing. To repeat the host checks, run `(cd scripts && ./host-check)` as root.
 

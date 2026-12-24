@@ -18,6 +18,7 @@ from .events import JobLimit, job_status, request_job
 from .media import MediaCache
 from .logs import debug
 from .profiles import details
+from .profile_limits import ProfileLimit
 from .upstream import PolicyDenied, ReadClient
 
 
@@ -75,6 +76,26 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
             return problem(503,"storage_unavailable")
 
     app = web.Application(middlewares=[guard],client_max_size=16384)
+    # Only authorized accounts acquire gates. All consumers share the same registry.
+    limits: dict[str,ProfileLimit] = {}
+
+    async def cooldowns(app: web.Application):
+        """Restore persisted waits before listening and detach timers before closing SQLite.
+
+        :param app: Application owning this cleanup context.
+        :yields: Control for the lifetime of the HTTP server.
+        """
+        try:
+            for account, expires in db.execute("SELECT account,expires FROM profile_cooldowns").fetchall():
+                limits[account] = ProfileLimit(db,account)
+                limits[account].pause(expires-time.time(),restored=True)
+            yield
+        finally:
+            for limit in limits.values():
+                if limit.timer is not None:
+                    limit.timer.cancel()
+
+    app.cleanup_ctx.append(cooldowns)
 
     async def health(request: web.Request) -> web.Response:
         """Return inexpensive liveness, storage readiness or installed version metadata.
@@ -129,20 +150,49 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
             debug("http","source_profile",consumer=request[CONSUMER],account=account,source=source,
                   kind=kind,status=status,reason=reason,elapsed_ms=int((time.monotonic()-started)*1000),**metrics)
 
-        client = clients.get(account) if clients else None
-        if client is None:
-            trace(503,"client_unavailable")
-            return problem(503,"source_temporarily_unavailable")
+        def deferred(reason: str, seconds: int) -> web.Response:
+            """Return the existing temporary error with a positive HTTP delay.
+
+            :param reason: Internal classification for the operator journal.
+            :param seconds: Rounded-up wait until another attempt is permitted.
+            """
+            trace(503,reason,retry_after_seconds=seconds)
+            response = problem(503,"source_temporarily_unavailable")
+            response.headers["Retry-After"] = str(seconds)
+            return response
+
+        if account not in limits:
+            limits[account] = ProfileLimit(db,account)
+        limit = limits[account]
+        reading = False
         try:
-            async with asyncio.timeout(15):
-                data = await details(client,signed,kind)
+            async with asyncio.timeout(15), limit.lock:
+                if wait := limit.remaining():
+                    scope()
+                    return deferred("profile_cooldown",wait)
+                await limit.pace()
+                # The grant or session may have changed while another request ran.
+                kind, checked = scope()
+                client = clients.get(account) if clients else None
+                if client is None:
+                    trace(503,"client_unavailable")
+                    return problem(503,"source_temporarily_unavailable")
+                reading = True
+                limit.started()
+                try:
+                    data = await details(client,signed,kind)
+                except (errors.FloodWaitError,errors.FloodPremiumWaitError) as exc:
+                    wait = max(1,exc.seconds)
+                    limit.pause(wait)
+                    return deferred(type(exc).__name__,wait)
         except (errors.ChannelPrivateError,errors.ChatIdInvalidError,errors.ChannelInvalidError,errors.UserIdInvalidError,KeyError) as exc:
             trace(404,type(exc).__name__)
             return problem(404,"not_found")
         except (errors.AuthKeyNotFound,errors.RPCError,OSError,ValueError,TypeError) as exc:
             metrics = {}
-            if isinstance(exc,(errors.FloodWaitError,errors.FloodPremiumWaitError)):
-                metrics["retry_after_seconds"] = exc.seconds
+            if isinstance(exc,TimeoutError) and not reading:
+                scope()
+                return deferred("profile_queue_timeout",limit.remaining() or 1)
             if isinstance(exc,OSError) and isinstance(exc.errno,int):
                 metrics["errno"] = exc.errno
             trace(503,type(exc).__name__,**metrics)

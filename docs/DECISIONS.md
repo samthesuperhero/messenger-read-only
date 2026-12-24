@@ -171,3 +171,7 @@ Expose sender_id, sender_username and sender_display_name as an additive group o
 ## D035 - Service logging in 0.1.15, 24.12.2026
 
 The operator requested opt-in DEBUG to distinguish temporary profile failures. Keep INFO by default. Use the existing INI and environment precedence and structured journal, consistent with D008. Record only validated identifiers, fixed outcomes, exception classes and numeric context. Raw upstream errors, payloads and credentials could expose private information. Keep library debugging disabled and preserve public error codes. No dependencies or storage changes.
+
+## D036 - Account profile pacing in 0.1.16, 24.12.2026
+
+The operator requested service-side throttling after a burst of 30 successful reads followed by a 29-second flood wait. Choose one outstanding profile read per account and a minimum one-second start interval as a conservative local default. Provider limits may vary. Share mandatory waits across all sources and consumers of that account and persist deadlines across restarts. Keep the existing 503 body and add Retry-After for cooldown and queue admission failures. Log transitions at INFO for diagnosis without detailed request logs. Leave other operations and separate consumer implementations untouched.

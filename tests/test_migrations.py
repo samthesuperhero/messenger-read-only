@@ -13,6 +13,26 @@ from messenger_read_only.db import connect, migrate
 class MigrationTests(unittest.TestCase):
     """Use fixture databases only and verify durability through new connections."""
 
+    def test_profile_upgrade(self) -> None:
+        """Roll back broken v14 DDL and preserve an account deadline across migration retries."""
+        with tempfile.TemporaryDirectory() as tmp, closing(connect(Path(tmp)/"state.db")) as db:
+            root = Path(tmp)
+            package = Path(__file__).parents[1]/"src/messenger_read_only"
+            for number in range(1,14):
+                name = f"{number:04d}.sql"
+                (root/name).write_bytes((package/name).read_bytes())
+            migrate(db,root)
+            with db:
+                db.execute("INSERT INTO accounts(id,identity) VALUES ('a',42)")
+            (root/"0014.sql").write_bytes((package/"0014.sql").read_bytes()+b"\nBROKEN SQL;")
+            with self.assertRaises(sqlite3.Error):
+                migrate(db,root)
+            migrate(db)
+            with db:
+                db.execute("INSERT INTO profile_cooldowns VALUES ('a',123.5)")
+            migrate(db)
+            self.assertEqual(db.execute("SELECT expires FROM profile_cooldowns WHERE account='a'").fetchone()[0],123.5)
+
     def test_sender_upgrade(self) -> None:
         """Retry failed sender DDL with pending v12 input and verify atomic cleanup."""
         with tempfile.TemporaryDirectory() as tmp, closing(connect(Path(tmp)/"state.db")) as db:

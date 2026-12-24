@@ -75,3 +75,9 @@ The monitor captures the marked sender key and nullable names for each relevant 
 ## Service journal
 
 The service sets a task-local DEBUG switch before starting the listener and workers. Child tasks inherit it until shutdown. The CLI and library logging thresholds remain independent. The shared JSON writer preserves INFO events and Moscow timestamps. Source diagnostics begin after grant validation. No diagnostic capture store or new deployment resource is involved.
+
+## Profile admission
+
+HTTP owns one ProfileLimit per granted account across consumer and client changes. The account lock spans ordinary pacing, session selection and the full read, including installation of any mandatory pause. Check grants before admission, after waiting and after successful I/O. Queueing shares the 15-second timeout. Independent accounts use separate locks.
+
+Monotonic timers expire cooldowns without incoming traffic. Migration 0014 stores absolute Unix deadlines for process recovery only. Startup restores remaining intervals before listening. Cleanup cancels timers without clearing live deadlines. No SQLite transaction spans a network wait.

@@ -65,6 +65,78 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
             self.db.execute("INSERT INTO routes VALUES ('alice','a','-10')")
             self.db.execute("INSERT INTO media(id,account,source,post,native,mime) VALUES ('f','a','-10',1,'photo:1','image/jpeg')")
 
+    async def test_profile_spacing(self):
+        """Serialize overlapping reads and space starts even for a different consumer."""
+        with self.db:
+            self.db.execute("INSERT INTO directory_state(account,checked) VALUES ('a',0)")
+            self.db.execute("INSERT INTO routes VALUES ('bob','a','-10')")
+        starts = []
+        finished = []
+
+        async def read(client,signed,kind):
+            """Measure upstream concurrency with a synthetic slow profile.
+
+            :param client: Registered dummy session.
+            :param signed: Granted peer number.
+            :param kind: Cached peer classification.
+            """
+            starts.append(time.monotonic())
+            await asyncio.sleep(0.05)
+            finished.append(time.monotonic())
+            return {}
+
+        app = application(self.db,None,clients={"a":object()})
+        with patch("messenger_read_only.http.details",side_effect=read):
+            async with TestClient(TestServer(app)) as client:
+                results = await asyncio.gather(*(client.get("/v1/accounts/a/sources/-10",
+                    headers={"Authorization":"Bearer "+name}) for name in ("alice","bob")))
+                self.assertEqual([r.status for r in results],[200,200])
+                self.assertGreaterEqual(starts[1]-starts[0],0.98)
+                self.assertGreaterEqual(starts[1],finished[0])
+
+    async def test_profile_cooldown(self):
+        """Cover simultaneous requests, opaque denial, independent accounts, recovery and idle expiry."""
+        with self.db:
+            self.db.execute("INSERT INTO accounts(id,identity) VALUES ('b',2)")
+            self.db.execute("INSERT INTO directory_state(account,checked) VALUES ('a',0),('b',0)")
+            for account in ("a","b"):
+                self.db.execute("INSERT INTO directory VALUES (?,'-11','sample','group','[]')",(account,))
+                self.db.execute("INSERT INTO sources VALUES (?,'-11','sample')",(account,))
+                self.db.execute("INSERT INTO routes VALUES ('bob',?,'-11')",(account,))
+        sessions = {"a":object(),"b":object()}
+        path = "/v1/accounts/a/sources/-10"
+        other = "/v1/accounts/a/sources/-11"
+        alice = {"Authorization":"Bearer alice"}
+        bob = {"Authorization":"Bearer bob"}
+        replies = [errors.FloodWaitError(None,capture=29),{},errors.FloodPremiumWaitError(None,capture=1),{}]
+        with patch("messenger_read_only.http.details",side_effect=replies) as read, patch("messenger_read_only.profile_limits.log") as journal:
+            async with TestClient(TestServer(application(self.db,None,clients=sessions))) as client:
+                responses = await asyncio.gather(client.get(path,headers=alice),client.get(other,headers=bob))
+                for response in responses:
+                    self.assertEqual(response.status,503)
+                    self.assertEqual(response.headers["Retry-After"],"29")
+                    self.assertEqual((await response.json())["error"]["code"],"source_temporarily_unavailable")
+                denied = await client.get(path,headers=bob)
+                self.assertEqual(denied.status,404)
+                self.assertNotIn("Retry-After",denied.headers)
+                self.assertEqual(read.await_count,1)
+                self.assertEqual((await client.get("/v1/accounts/b/sources/-11",headers=bob)).status,200)
+            # Simulate elapsed downtime without waiting out the original 29 seconds.
+            with self.db:
+                self.assertEqual(self.db.execute("SELECT account FROM profile_cooldowns").fetchone()[0],"a")
+                self.db.execute("UPDATE profile_cooldowns SET expires=?",(time.time()+0.4,))
+            async with TestClient(TestServer(application(self.db,None,clients=sessions))) as client:
+                self.assertEqual((await client.get(path,headers=alice)).headers["Retry-After"],"1")
+                self.assertEqual(read.await_count,2)
+                await asyncio.sleep(0.5)
+                self.assertIsNone(self.db.execute("SELECT * FROM profile_cooldowns").fetchone())
+                self.assertEqual((await client.get(path,headers=alice)).headers["Retry-After"],"1")
+                await asyncio.sleep(1.1)
+                self.assertEqual((await client.get(path,headers=alice)).status,200)
+                self.assertEqual([call.args[1] for call in journal.call_args_list],
+                    ["profile_cooldown_started","profile_cooldown_restored","profile_cooldown_expired",
+                     "profile_cooldown_started","profile_cooldown_expired"])
+
     async def test_missing_key_http(self):
         """F10. Map temporary key loss to the contracted JSON responses for authorized requests only."""
         with self.db:

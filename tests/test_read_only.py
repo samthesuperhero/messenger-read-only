@@ -443,7 +443,7 @@ async def test_canceled_export_is_not_replayed(settings,tmp_path,stage):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,signed",[("private","7"),("bot","7"),("group","-7"),("supergroup","-1000000000007"),("channel","-1000000000007")])
-async def test_source_profile(settings,ledger,tmp_path,kind,signed,capsys):
+async def test_source_profile(settings,ledger,tmp_path,kind,signed,capsys,monkeypatch):
     """Exercise real request resolution, filtering, active grants and mid-read revocation.
 
     :param settings: Synthetic client settings.
@@ -452,6 +452,7 @@ async def test_source_profile(settings,ledger,tmp_path,kind,signed,capsys):
     :param kind: Directory classification under test.
     :param signed: Marked string ID sharing raw peer number seven.
     :param capsys: Captured journal records for redaction and diagnosis checks.
+    :param monkeypatch: Bypass ordinary spacing for projection tests only.
     """
     import hashlib
     import json
@@ -459,6 +460,7 @@ async def test_source_profile(settings,ledger,tmp_path,kind,signed,capsys):
     from messenger_read_only.http import application
     from messenger_read_only.logs import debug_enabled
 
+    monkeypatch.setattr("messenger_read_only.profile_limits.PROFILE_INTERVAL",0)
     client = ReadClient(settings,tmp_path/"profile.session",42,monitor=True)
     clients = {}
     now = datetime.now(timezone.utc)
@@ -542,16 +544,13 @@ async def test_source_profile(settings,ledger,tmp_path,kind,signed,capsys):
             failure = await api.get(path,headers=headers)
             assert failure.status==503 and "private failure" not in await failure.text()
             assert (await failure.json())["error"]["code"]=="source_temporarily_unavailable"
-            with patch("messenger_read_only.http.details",side_effect=errors.FloodWaitError(None,capture=37)):
-                assert (await api.get(path,headers=headers)).status==503
             with patch("messenger_read_only.http.details",side_effect=lambda *_: clients.pop("a")):
                 assert (await api.get(path,headers=headers)).status==503
             clients["a"] = client
             output = capsys.readouterr().out
             assert all(value not in output for value in ("private failure","Bearer","Example","secret-number","access_hash"))
             records = [json.loads(line) for line in output.splitlines()]
-            assert [r["reason"] for r in records]==["client_unavailable","success","OSError","FloodWaitError","client_changed"]
-            assert records[3]["retry_after_seconds"]==37
+            assert [r["reason"] for r in records]==["client_unavailable","success","OSError","client_changed"]
             assert all(r["level"]=="DEBUG" and r["source"]==signed and r["consumer"]=="one" and r["elapsed_ms"]>=0 for r in records)
             assert (await api.get(path,headers=headers)).status==404
             assert (await api.get(path,headers=headers)).status==404
