@@ -71,3 +71,7 @@ The CLI rejects repeated recipient, folder and expected-title options during par
 ## Sender metadata in 0.1.14
 
 The monitor captures the marked sender key and nullable names for each relevant native message. Migration 0013 links inbox_senders to inbox by account and position. Writes share the staging transaction and rows expire on batch deletion. Legacy batches and snapshots resolve locally when enqueued. Only the three sender fields enter the envelope. They leave native payload hashing, routing, acknowledgments and stored retries unchanged.
+
+## Service journal
+
+The service sets a task-local DEBUG switch before starting the listener and workers. Child tasks inherit it until shutdown. The CLI and library logging thresholds remain independent. The shared JSON writer preserves INFO events and Moscow timestamps. Source diagnostics begin after grant validation. No diagnostic capture store or new deployment resource is involved.

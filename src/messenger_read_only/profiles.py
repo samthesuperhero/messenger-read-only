@@ -8,6 +8,10 @@ from .config import stamp
 from .directory import departed
 
 
+class IncompleteProfile(OSError):
+    """The provider returned a minimal peer without complete profile metadata."""
+
+
 def reactions(policy):
     """Convert a native reaction policy to JSON, preserving absent and disabled states.
 
@@ -57,7 +61,7 @@ async def details(client, signed: int, kind: str) -> dict:
     if full.id != raw or peer is None or departed(peer):
         raise KeyError
     if getattr(peer,"min",False):
-        raise OSError
+        raise IncompleteProfile
     if isinstance(peer,types.User):
         if peer.deleted or peer.is_self or kind != ("bot" if peer.bot else "private"):
             raise KeyError

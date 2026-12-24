@@ -1,4 +1,4 @@
-# Message consumer handover 0.1.14
+# Message consumer handover 0.1.15
 
 Envelope 0.1 adds optional sender identity and display fields. Older stored callbacks remain valid.
 

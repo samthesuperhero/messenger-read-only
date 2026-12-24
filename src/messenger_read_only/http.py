@@ -16,6 +16,7 @@ from telethon import errors
 from .config import Policy, label, secret, source_id, stamp
 from .events import JobLimit, job_status, request_job
 from .media import MediaCache
+from .logs import debug
 from .profiles import details
 from .upstream import PolicyDenied, ReadClient
 
@@ -116,21 +117,49 @@ def application(db: sqlite3.Connection, cache: MediaCache, policy: Policy = Poli
             return row["kind"],stamp(row["checked"])
 
         kind, checked = scope()
+        started = time.monotonic()
+
+        def trace(status: int, reason: str, **metrics: int) -> None:
+            """Record one granted lookup without raw request, response or exception text.
+
+            :param status: Returned HTTP status.
+            :param reason: Fixed outcome or exception class.
+            :param metrics: Optional provider wait in seconds or OS error number.
+            """
+            debug("http","source_profile",consumer=request[CONSUMER],account=account,source=source,
+                  kind=kind,status=status,reason=reason,elapsed_ms=int((time.monotonic()-started)*1000),**metrics)
+
         client = clients.get(account) if clients else None
         if client is None:
+            trace(503,"client_unavailable")
             return problem(503,"source_temporarily_unavailable")
         try:
             async with asyncio.timeout(15):
                 data = await details(client,signed,kind)
-        except (errors.ChannelPrivateError,errors.ChatIdInvalidError,errors.ChannelInvalidError,errors.UserIdInvalidError):
+        except (errors.ChannelPrivateError,errors.ChatIdInvalidError,errors.ChannelInvalidError,errors.UserIdInvalidError,KeyError) as exc:
+            trace(404,type(exc).__name__)
             return problem(404,"not_found")
-        except (errors.AuthKeyNotFound,errors.RPCError,OSError,ValueError,TypeError):
+        except (errors.AuthKeyNotFound,errors.RPCError,OSError,ValueError,TypeError) as exc:
+            metrics = {}
+            if isinstance(exc,(errors.FloodWaitError,errors.FloodPremiumWaitError)):
+                metrics["retry_after_seconds"] = exc.seconds
+            if isinstance(exc,OSError) and isinstance(exc.errno,int):
+                metrics["errno"] = exc.errno
+            trace(503,type(exc).__name__,**metrics)
             return problem(503,"source_temporarily_unavailable")
-        if scope()[0] != kind:
+        try:
+            current_kind, _ = scope()
+        except KeyError:
+            trace(404,"grant_lost")
+            raise
+        if current_kind != kind:
+            trace(404,"kind_changed")
             return problem(404,"not_found")
         if clients.get(account) is not client:
+            trace(503,"client_changed")
             return problem(503,"source_temporarily_unavailable")
         data.update(account_id=account,source_id=source,kind=kind,directory_checked_at=checked)
+        trace(200,"success")
         return web.json_response(data,headers={"Cache-Control":"no-store"})
 
     async def submit(request: web.Request) -> web.Response:
@@ -246,14 +275,16 @@ async def attempt(db: sqlite3.Connection, client: aiohttp.ClientSession, row: sq
             after = result.headers.get("Retry-After","")
             if after.isdecimal() and len(after) < 10:
                 delay = max(delay,int(after))
-    except (OSError,aiohttp.ClientError,ValueError):
-        pass
+    except (OSError,aiohttp.ClientError,ValueError) as exc:
+        debug("delivery","transport_error",consumer=row["consumer"],reason=type(exc).__name__)
     now = time.time()
     blocked = not success and (permanent or bool(row["blocked"]) or row["attempts"]+1 >= policy.block_after)
     with db:
         db.execute("""UPDATE deliveries SET done=?,attempts=attempts+1,due=?,last_error=?,attempted_at=?,settled_at=?,blocked=?
                       WHERE event=? AND consumer=? AND done=0 AND abandoned=0""",
                    (success,now+delay,None if success else reason,now,now if success else None,blocked,row["event"],row["consumer"]))
+    debug("delivery","callback",consumer=row["consumer"],attempt=row["attempts"]+1,
+          reason=reason,retry_seconds=0 if success else delay,blocked=int(blocked))
 
 
 async def deliver(db: sqlite3.Connection, consumer: str, policy: Policy = Policy()) -> None:

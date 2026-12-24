@@ -101,3 +101,7 @@ Run tests/test_folders.py with -k mongolian to exercise U+180B, U+180C, U+180D a
 ## Sender regression checks for 0.1.14
 
 Exercise tests/test_migrations.py for v12 retry and pending input, tests/test_recovery.py for native dispatch, history and replay, tests/test_read_only.py for client isolation and tests/test_reconciliation.py for legacy event keys. Validate current and previous fixtures against both schema revisions. Check partial sender groups, non-string IDs and populated deletion actors fail validation. Compare installed SQL and Python files against source.
+
+## Service logging regression checks
+
+Run tests/test_read_only.py with -k "service_logging or source_profile". Check legacy defaults, override validation, task isolation, all profile 503 branches, flood delay and redaction. Verify the additive INI merge preserves DEBUG on reruns. On disposable Fedora follow the [journal procedure](OPERATIONS.md#diagnose-source-lookups), check startup and callback events and restore INFO. Use only approved accounts and keep journal identifiers private.

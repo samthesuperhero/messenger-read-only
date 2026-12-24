@@ -1,6 +1,6 @@
 # Deployment inventory
 
-This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.14 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
+This inventory describes the implemented Fedora Linux 43 x86_64 deployment. The operator confirmed initial readiness and empty status on 0.1.0. The 0.1.15 update awaits host verification. The service assumes SELinux disabled. Its consumer API binds to IPv4 loopback and the product owns no firewall or proxy configuration. The examples below use the literal consumer label `reader`. Replace it with the registered label. The shell variable `cli` points to the installed wrapper. Set `event` to one exact 64-character event ID from that consumer's failure list, never a job ID or token.
 
 The operator chooses the physical checkout path. A release directory name is the full verified Git revision. Lifecycle backup, staging and report names use the journal's generated run ID. Per-account and per-consumer path components are opaque locally assigned IDs. Verify actual paths against the root-owned manifest before recovery or [manual removal](UNINSTALL.md).
 
@@ -171,6 +171,40 @@ Take the [protected backup](#upgrade-to-015) and use the standard update procedu
 Review [unattended imports](../README.md#import-a-telegram-folder-once) before resuming automation. Numeric --folder with --all --yes requires --expect-title with the exact expected title. Review mismatches manually. A lookup by unique name remains available. Check that a deliberate mismatch leaves registrations unchanged. Missing or incomplete cached folders get one refresh attempt during import. Listing and search remain local.
 
 Check mro status for auth_key_unavailable after a transport key failure. The service keeps the session and retries after 30 seconds. Investigate persistent account connectivity and session problems before considering reauthorization. For policy_denied, check the locked client version and denied operation with the maintainer. The supervisor retries after five minutes. Keep the read-only policy intact.
+
+## Upgrade to 0.1.15
+
+Take the [protected backup](#upgrade-to-015) and run the standard updater. Review the [sender changes](#upgrade-to-0114) if upgrading from before 0.1.14. From 0.1.14 the updater adds missing logging defaults and preserves explicit values. No database, credential or unit changes are required. Check readiness, /version and the journal's ready event. Restore the previous release and matching backup on rollback.
+
+## Diagnose source lookups
+
+Run as root on Fedora 43 with 0.1.15 installed. Edit `/etc/messenger-read-only/config.ini` and change the existing level under `[logging]`. Add the section once if missing.
+
+```ini
+[logging]
+level = DEBUG
+```
+
+INFO is the default. Both values are case-insensitive. The process environment override `MESSENGER_READ_ONLY_LOGGING__LEVEL` takes precedence. Other values fail configuration validation. Validate before restarting. Restarting briefly disconnects accounts.
+
+```bash
+runuser -u messenger-read-only -- /opt/messenger-read-only/current/venv/bin/messenger-read-only config-check &&
+    systemctl restart messenger-read-only.service
+journalctl -u messenger-read-only.service --since "5 minutes ago" -o cat -f
+```
+
+Confirm the latest `ready` record has `"log_level": "DEBUG"`. Wait for the account to come online and repeat the consumer request. Match a `source_profile` event with status 503 by Moscow timestamp, consumer, account and source. The journal cannot reconstruct details from before DEBUG was enabled.
+
+| Journal reason | What to check |
+|---|---|
+| `client_unavailable` | No live account client. Check nearby account state and retry events and run `mro status` in the configured operator shell. |
+| `client_changed` | The client disconnected or was replaced during the read. Retry once the account is online. |
+| `TimeoutError` | Check connectivity and `elapsed_ms`. The service limits a profile lookup to 15 seconds. |
+| `FloodWaitError` or `FloodPremiumWaitError` | Wait at least `retry_after_seconds` before retrying. |
+| `IncompleteProfile` | The upstream peer had only minimal metadata. Check account access and retry later. |
+| Other exception class | Inspect the account state and numeric `errno` when present. A class alone may require further investigation. |
+
+DEBUG also includes successful lookups, account retries and callback results. Restrict journal access because identifiers and activity are private. Press Ctrl+C to stop following the journal. Set `level = INFO`, repeat validation and restart, and confirm the latest ready event reports INFO. Stopping journalctl alone leaves DEBUG enabled.
 
 ## Upgrade to 0.1.14
 

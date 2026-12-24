@@ -25,3 +25,7 @@ Source details return HTTP 503 with source_temporarily_unavailable when the upst
 ## Sender fields in 0.1.14
 
 Live and historical callback bodies now carry [sender attribution](../contract/HTTP.md#sender-attribution) in envelope 0.1. Older deliveries retain their original bodies. No new endpoint or credentials are needed.
+
+## Troubleshooting source details
+
+The consumer still receives HTTP 503 with code `source_temporarily_unavailable` for missing or replaced clients and temporary upstream failures. Operators can [trace the lookup in the service journal](OPERATIONS.md#diagnose-source-lookups). Consumers need no changes.

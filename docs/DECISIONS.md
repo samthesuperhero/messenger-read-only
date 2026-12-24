@@ -167,3 +167,7 @@ Include U+180B, U+180C, U+180D and U+180F in the F11 ambiguity check. These nons
 ## D034 - Sender attribution in 0.1.14, 23.12.2026
 
 Expose sender_id, sender_username and sender_display_name as an additive group on envelope 0.1 so consumers can display attribution without parsing native payloads. Use the signed peer key to distinguish publishing identities from people. Keep names out of event IDs because they can change. Use only data already visible to the registered account. Capture the three fields transactionally with live input because serialized updates lose their associated peer objects. Avoid a permanent participant directory or extra network reads.
+
+## D035 - Service logging in 0.1.15, 24.12.2026
+
+The operator requested opt-in DEBUG to distinguish temporary profile failures. Keep INFO by default. Use the existing INI and environment precedence and structured journal, consistent with D008. Record only validated identifiers, fixed outcomes, exception classes and numeric context. Raw upstream errors, payloads and credentials could expose private information. Keep library debugging disabled and preserve public error codes. No dependencies or storage changes.

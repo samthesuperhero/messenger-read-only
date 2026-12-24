@@ -14,7 +14,7 @@ from .directory import maintain, refresh
 from .ingestion import Inbox, IngestionError
 from .upstream import PolicyDenied, ReadClient
 from .events import enqueue
-from .logs import log
+from .logs import debug, log
 
 
 class Monitor:
@@ -166,8 +166,10 @@ class Monitor:
             except (errors.FloodWaitError,errors.FloodPremiumWaitError) as exc:
                 delay = max(1,exc.seconds)
                 self.state(account,"rate_limited")
-            except (ValueError, OSError, errors.RPCError, sqlite3.Error):
+            except (ValueError, OSError, errors.RPCError, sqlite3.Error) as exc:
+                debug("account","connection_failed",account=account,reason=type(exc).__name__)
                 self.state(account,"connection_or_configuration_error")
+            debug("account","retry",account=account,retry_seconds=delay)
             await asyncio.sleep(delay)
 
     async def run(self) -> None:

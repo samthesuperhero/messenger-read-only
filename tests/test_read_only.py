@@ -35,6 +35,48 @@ def settings(tmp_path: Path) -> Settings:
     return Settings(config)
 
 
+@pytest.mark.asyncio
+async def test_service_logging(settings,tmp_path,monkeypatch,capsys):
+    """Check threshold precedence, task inheritance and reset after shutdown.
+
+    :param settings: Legacy configuration without a logging section.
+    :param tmp_path: Directory holding the synthetic INI file.
+    :param monkeypatch: Temporary service worker and environment overrides.
+    :param capsys: Captured JSON output from simulated workers.
+    """
+    import json
+    from messenger_read_only import service
+    from messenger_read_only.logs import debug, log
+
+    async def worker():
+        """Emit both severities from a child task like a service worker."""
+        log("http","ready")
+        debug("account","retry")
+
+    async def run(cfg,db):
+        """Run a single child without binding a port.
+
+        :param cfg: Effective service settings.
+        :param db: Unused connection placeholder.
+        """
+        await asyncio.create_task(worker())
+
+    monkeypatch.setattr(service,"_run",run)
+    assert settings.log_level=="INFO"
+    await service.serve(settings,None)
+    assert json.loads(capsys.readouterr().out)["level"]=="INFO"
+    config = tmp_path/"config.ini"
+    config.write_text(config.read_text()+"[logging]\nlevel = debug\n")
+    await service.serve(Settings(config),None)
+    debug("account","after_shutdown")
+    assert [json.loads(line)["level"] for line in capsys.readouterr().out.splitlines()]==["INFO","DEBUG"]
+    monkeypatch.setenv("MESSENGER_READ_ONLY_LOGGING__LEVEL","INFO")
+    assert Settings(config).log_level=="INFO"
+    monkeypatch.setenv("MESSENGER_READ_ONLY_LOGGING__LEVEL","TRACE")
+    with pytest.raises(ValueError,match="logging.level"):
+        Settings(config)
+
+
 @pytest.fixture
 def ledger(tmp_path: Path):
     """Supply a migrated local registration database.
@@ -401,7 +443,7 @@ async def test_canceled_export_is_not_replayed(settings,tmp_path,stage):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,signed",[("private","7"),("bot","7"),("group","-7"),("supergroup","-1000000000007"),("channel","-1000000000007")])
-async def test_source_profile(settings,ledger,tmp_path,kind,signed):
+async def test_source_profile(settings,ledger,tmp_path,kind,signed,capsys):
     """Exercise real request resolution, filtering, active grants and mid-read revocation.
 
     :param settings: Synthetic client settings.
@@ -409,11 +451,13 @@ async def test_source_profile(settings,ledger,tmp_path,kind,signed):
     :param tmp_path: Session parent.
     :param kind: Directory classification under test.
     :param signed: Marked string ID sharing raw peer number seven.
+    :param capsys: Captured journal records for redaction and diagnosis checks.
     """
     import hashlib
     import json
     from aiohttp.test_utils import TestClient, TestServer
     from messenger_read_only.http import application
+    from messenger_read_only.logs import debug_enabled
 
     client = ReadClient(settings,tmp_path/"profile.session",42,monitor=True)
     clients = {}
@@ -467,7 +511,10 @@ async def test_source_profile(settings,ledger,tmp_path,kind,signed):
     path = "/v1/accounts/a/sources/"+signed
     headers = {"Authorization":"Bearer one"}
     try:
-        async with TestClient(TestServer(application(ledger,None,clients=clients))) as api:
+        with debug_enabled.set(True):
+            server = TestServer(application(ledger,None,clients=clients))
+            await server.start_server()
+        async with TestClient(server) as api:
             assert (await api.get(path)).status==401
             assert (await api.get(path,headers=headers)).status==503
             clients["a"] = client
@@ -494,6 +541,18 @@ async def test_source_profile(settings,ledger,tmp_path,kind,signed):
                 assert data["available_reactions"]["choices"][1]=={"custom_id":"9007199254740993"}
             failure = await api.get(path,headers=headers)
             assert failure.status==503 and "private failure" not in await failure.text()
+            assert (await failure.json())["error"]["code"]=="source_temporarily_unavailable"
+            with patch("messenger_read_only.http.details",side_effect=errors.FloodWaitError(None,capture=37)):
+                assert (await api.get(path,headers=headers)).status==503
+            with patch("messenger_read_only.http.details",side_effect=lambda *_: clients.pop("a")):
+                assert (await api.get(path,headers=headers)).status==503
+            clients["a"] = client
+            output = capsys.readouterr().out
+            assert all(value not in output for value in ("private failure","Bearer","Example","secret-number","access_hash"))
+            records = [json.loads(line) for line in output.splitlines()]
+            assert [r["reason"] for r in records]==["client_unavailable","success","OSError","FloodWaitError","client_changed"]
+            assert records[3]["retry_after_seconds"]==37
+            assert all(r["level"]=="DEBUG" and r["source"]==signed and r["consumer"]=="one" and r["elapsed_ms"]>=0 for r in records)
             assert (await api.get(path,headers=headers)).status==404
             assert (await api.get(path,headers=headers)).status==404
             assert (await api.get(path,headers=headers)).status==404

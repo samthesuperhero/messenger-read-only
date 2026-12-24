@@ -133,6 +133,10 @@ class Settings:
             section = "retention" if field.name.endswith("_days") else "delivery" if field.name in ("block_after","retry_max_seconds") else "limits"
             values[field.name] = int(setting(section,field.name,str(field.default)))
         self.policy = Policy(**values)
+        # Threshold for sanitized application events, independent of library loggers.
+        self.log_level = setting("logging","level","INFO").strip().upper()
+        if self.log_level not in ("INFO","DEBUG"):
+            raise ValueError("logging.level must be INFO or DEBUG")
         self.port = int(setting("server", "port", "8765"))
         self.days = int(setting("media", "cache_idle_days", "60"))
         self.state = Path(setting("storage", "state", "/var/lib/messenger-read-only"))
